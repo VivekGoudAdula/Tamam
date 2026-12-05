@@ -1,4 +1,6 @@
+import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Badge, Button, Card, EmptyState, Skeleton } from "../ui";
 import { apiRequest } from "../../lib/api";
 
 interface ToolCallLog {
@@ -60,127 +62,137 @@ export function AgentRunsTab() {
   const endRow = Math.min(skip + PAGE_SIZE, total);
 
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-white">Agent runs</h2>
-        <button
-          type="button"
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="font-display text-3xl font-semibold text-navy-950">Agent Runs</h2>
+          <p className="mt-1 text-sm text-muted">
+            Inspect model invocations, sequential tool calls, latency, and safety fallbacks.
+          </p>
+        </div>
+
+        <Button
+          size="sm"
+          variant="secondary"
           onClick={() => void loadRuns()}
           disabled={loading}
-          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          className="border-line text-ink"
         >
-          Refresh
-        </button>
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Refresh</span>
+        </Button>
       </div>
 
-      <div className="mt-4 space-y-3">
+      <Card>
         {loading ? (
-          <p className="py-8 text-center text-sm text-slate-400">Loading agent runs...</p>
+          <div className="space-y-3">
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-24 w-full" />
+          </div>
         ) : !data || data.items.length === 0 ? (
-          <p className="py-8 text-center text-sm text-slate-400">No agent runs recorded yet.</p>
+          <EmptyState title="No agent runs recorded yet" />
         ) : (
-          data.items.map((run) => (
-            <article
-              key={run.id}
-              className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-white">
-                    {run.guest_first_name} · Room {run.room}
-                  </span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
-                    {run.model}
-                  </span>
-                  <span className="font-mono text-slate-400">{run.latency_ms} ms</span>
-                  {run.fallback_used && (
-                    <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
-                      Fallback
+          <div className="space-y-3">
+            {data.items.map((run) => (
+              <article
+                key={run.id}
+                className="space-y-2.5 rounded-xl border border-line bg-ivory/60 p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-navy-950">
+                      {run.guest_first_name} · Room {run.room}
                     </span>
-                  )}
-                </div>
-                <span className="font-mono text-slate-400">
-                  {new Date(run.created_at).toLocaleString()}
-                </span>
-              </div>
-
-              <div className="text-slate-300">
-                <span className="text-slate-500">Guest: </span>
-                {run.message}
-              </div>
-              <div className="text-slate-300">
-                <span className="text-slate-500">Reply: </span>
-                {run.reply}
-              </div>
-
-              {run.tasks_created.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {run.tasks_created.map((t) => (
-                    <span
-                      key={t.id}
-                      className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300"
-                    >
-                      Task: {t.title}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {run.tool_calls.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[11px] font-medium text-slate-400">
-                    Tool calls ({run.tool_calls.length})
+                    <Badge tone="navy" className="font-mono">
+                      {run.model}
+                    </Badge>
+                    <span className="font-mono tabular-nums text-muted">{run.latency_ms} ms</span>
+                    {run.fallback_used && <Badge tone="warning">Fallback</Badge>}
                   </div>
-                  {run.tool_calls.map((tc, idx) => (
-                    <div
-                      key={`${run.id}-tc-${idx}`}
-                      className="rounded border border-slate-800 bg-slate-900 p-2 font-mono text-[11px]"
-                    >
-                      <div className="text-emerald-400">{tc.name}</div>
-                      <div className="mt-1 text-slate-400">
-                        args: {JSON.stringify(tc.arguments)}
-                      </div>
-                      <div className="mt-1 break-all text-slate-300">
-                        result: {JSON.stringify(tc.result)}
-                      </div>
-                    </div>
-                  ))}
+                  <span className="font-mono tabular-nums text-muted">
+                    {new Date(run.created_at).toLocaleString("en-GB", {
+                      timeZone: "Asia/Dubai",
+                    })}
+                  </span>
                 </div>
-              )}
 
-              {run.error && (
-                <p className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300">
-                  Error: {run.error}
-                </p>
-              )}
-            </article>
-          ))
+                <div className="text-ink">
+                  <span className="font-medium text-muted">Guest: </span>
+                  {run.message}
+                </div>
+                <div className="text-ink">
+                  <span className="font-medium text-muted">Reply: </span>
+                  {run.reply}
+                </div>
+
+                {run.tasks_created.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {run.tasks_created.map((t) => (
+                      <Badge key={t.id} tone="success">
+                        Task: {t.title}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                {run.tool_calls.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] font-medium text-muted">
+                      Tool calls ({run.tool_calls.length})
+                    </div>
+                    {run.tool_calls.map((tc, idx) => (
+                      <div
+                        key={`${run.id}-tc-${idx}`}
+                        className="rounded-xl border border-line bg-white p-2.5 font-mono text-[11px]"
+                      >
+                        <div className="font-semibold text-navy-900">{tc.name}</div>
+                        <div className="mt-1 text-muted">
+                          args: {JSON.stringify(tc.arguments)}
+                        </div>
+                        <div className="mt-1 break-all text-ink">
+                          result: {JSON.stringify(tc.result)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {run.error && (
+                  <p className="rounded-lg border border-danger/30 bg-danger/10 px-2.5 py-1 text-[11px] text-danger">
+                    Error: {run.error}
+                  </p>
+                )}
+              </article>
+            ))}
+          </div>
         )}
-      </div>
 
-      <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
-        <span>
-          Showing {startRow}–{endRow} of {total}
-        </span>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => setSkip(Math.max(0, skip - PAGE_SIZE))}
-            disabled={skip === 0 || loading}
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-          >
-            Previous
-          </button>
-          <button
-            type="button"
-            onClick={() => setSkip(skip + PAGE_SIZE)}
-            disabled={skip + PAGE_SIZE >= total || loading}
-            className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-          >
-            Next
-          </button>
+        <div className="mt-4 flex items-center justify-between text-xs text-muted">
+          <span className="tabular-nums">
+            Showing {startRow}–{endRow} of {total}
+          </span>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setSkip(Math.max(0, skip - PAGE_SIZE))}
+              disabled={skip === 0 || loading}
+              className="border-line text-ink"
+            >
+              Previous
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setSkip(skip + PAGE_SIZE)}
+              disabled={skip + PAGE_SIZE >= total || loading}
+              className="border-line text-ink"
+            >
+              Next
+            </Button>
+          </div>
         </div>
-      </div>
-    </section>
+      </Card>
+    </div>
   );
 }

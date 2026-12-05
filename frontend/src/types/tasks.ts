@@ -66,7 +66,7 @@ export interface AuditEventItem {
   actor: {
     id: string;
     role: string;
-    type: "user" | "system" | "agent";
+    type: "user" | "system" | "agent" | "simulated_staff";
   };
   action: string;
   task_id: string;

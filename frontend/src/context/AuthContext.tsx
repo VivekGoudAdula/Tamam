@@ -7,12 +7,13 @@ import {
   setStoredToken,
   setUnauthorizedHandler,
 } from "../lib/api";
-import type { LoginResponse, User } from "../types/auth";
+import type { LoginResponse, Role, User } from "../types/auth";
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  demoLogin: (role: Role) => Promise<User>;
   logout: () => void;
 }
 
@@ -74,8 +75,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return currentUser;
   }, []);
 
+  const demoLogin = useCallback(async (role: Role): Promise<User> => {
+    const auth = await apiRequest<LoginResponse>("/auth/demo-login", {
+      method: "POST",
+      body: JSON.stringify({ role }),
+      skipAuthRedirect: true,
+    });
+    setStoredToken(auth.access_token);
+    const currentUser = await apiRequest<User>("/auth/me");
+    setUser(currentUser);
+    return currentUser;
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, demoLogin, logout }}>
       {children}
     </AuthContext.Provider>
   );

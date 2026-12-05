@@ -1,6 +1,7 @@
 """Provider-neutral async chat completion adapter (Groq OpenAI-compatible)."""
 
 import asyncio
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -11,6 +12,8 @@ GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 REQUEST_TIMEOUT_SECONDS = 25.0
 MAX_RETRIES = 2
+
+eval_failure_mode: ContextVar[str | None] = ContextVar("eval_failure_mode", default=None)
 
 
 class LLMError(RuntimeError):
@@ -25,6 +28,9 @@ async def chat_completion(
     temperature: float = 0.1,
 ) -> dict[str, Any]:
     """Call an OpenAI-compatible chat completions endpoint with retries and timeout."""
+    if eval_failure_mode.get() == "llm_down":
+        raise LLMError("Injected LLM outage for evaluation")
+
     settings = get_settings()
     if not settings.groq_api_key.strip():
         raise LLMError("GROQ_API_KEY is not configured")

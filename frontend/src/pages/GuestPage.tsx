@@ -1,4 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Globe,
+  LogOut,
+  MessageSquare,
+  RefreshCw,
+  Send,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import { Badge, Button, Card, EmptyState, Skeleton, ThemeToggle, Toast } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiRequest } from "../lib/api";
 import type { TaskItem } from "../types/tasks";
@@ -30,6 +43,7 @@ interface ChatPostResponse {
 }
 
 type ReplyLanguage = "en" | "ar" | "hi" | "ru";
+type GuestTab = "chat" | "requests";
 
 const LANGUAGE_OPTIONS: { code: ReplyLanguage; label: string }[] = [
   { code: "en", label: "English" },
@@ -38,21 +52,75 @@ const LANGUAGE_OPTIONS: { code: ReplyLanguage; label: string }[] = [
   { code: "ru", label: "Русский" },
 ];
 
+const SUGGESTED_REQUESTS: Record<ReplyLanguage, string[]> = {
+  en: [
+    "Please send two extra bath towels to my room",
+    "The AC feels warm — could engineering check it?",
+    "Book a table for two at the restaurant at 8:00 PM",
+  ],
+  ar: [
+    "يرجى إرسال منشفتي حمام إضافيتين إلى غرفتي",
+    "التكييف دافئ، هل يمكن لفريق الصيانة فحصه؟",
+    "احجز طاولة لشخصين في المطعم الساعة 8:00 مساءً",
+  ],
+  hi: [
+    "कृपया मेरे कमरे में दो अतिरिक्त तौलिए भेजें",
+    "एसी ठीक से ठंडा नहीं कर रहा, क्या इंजीनियरिंग जांच कर सकती है?",
+    "आज रात 8:00 बजे रेस्तरां में दो लोगों के लिए टेबल बुक करें",
+  ],
+  ru: [
+    "Принесите, пожалуйста, два дополнительных полотенца в номер",
+    "Кондиционер слабо охлаждает — можно проверить?",
+    "Забронируйте столик на двоих в ресторане на 20:00",
+  ],
+};
+
+const TIMELINE_STEPS = ["Received", "Assigned", "In progress", "Done", "Confirmed"] as const;
+
+function getTimelineStepIndex(task: TaskItem): number {
+  if (task.verification === "confirmed") {
+    return 4;
+  }
+  if (task.status === "completed") {
+    return 3;
+  }
+  if (task.status === "acknowledged") {
+    return 2;
+  }
+  if (task.status === "assigned") {
+    return 1;
+  }
+  return 0;
+}
+
 /**
- * Guest portal with Tamam AI chat UI and live request list below.
+ * Mobile-first Guest concierge portal with Tamam AI chat and live request timeline.
  */
 export function GuestPage() {
   const { user, logout } = useAuth();
+  const [activeTab, setActiveTab] = useState<GuestTab>("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [replyLanguage, setReplyLanguage] = useState<ReplyLanguage>("en");
   const [waStatus, setWaStatus] = useState<WhatsAppStatus | null>(null);
   const [showWaPanel, setShowWaPanel] = useState(false);
+  const [refreshingCode, setRefreshingCode] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(true);
   const [chatError, setChatError] = useState<string | null>(null);
   const [requests, setRequests] = useState<TaskItem[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const isRtl = replyLanguage === "ar";
+  const roomNumber = useMemo(
+    () => requests.find((item) => item.room)?.room ?? null,
+    [requests],
+  );
+  const pendingConfirmations = useMemo(
+    () => requests.filter((item) => item.verification === "pending").length,
+    [requests],
+  );
 
   const loadChat = useCallback(async () => {
     try {
@@ -91,29 +159,50 @@ export function GuestPage() {
   }, []);
 
   useEffect(() => {
-    void loadLanguage();
-    void loadWhatsApp();
-    void loadChat();
-    void loadRequests();
+    let active = true;
+    void Promise.all([
+      loadLanguage(),
+      loadWhatsApp(),
+      loadChat(),
+      loadRequests(),
+    ]).finally(() => {
+      if (active) {
+        setLoadingInitial(false);
+      }
+    });
+
     const timer = window.setInterval(() => {
       void loadWhatsApp();
       void loadChat();
       void loadRequests();
     }, 5000);
-    return () => window.clearInterval(timer);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [loadLanguage, loadWhatsApp, loadChat, loadRequests]);
 
   async function handleRefreshLinkCode() {
-    const res = await apiRequest<{ code: string; expires_at: string }>("/guest/whatsapp/link-code", {
-      method: "POST",
-    });
-    setWaStatus((prev) =>
-      prev ? { ...prev, link_code: res.code, expires_at: res.expires_at } : prev,
-    );
+    setRefreshingCode(true);
+    setChatError(null);
+    try {
+      const res = await apiRequest<{ code: string; expires_at: string }>("/guest/whatsapp/link-code", {
+        method: "POST",
+      });
+      setWaStatus((prev) =>
+        prev ? { ...prev, link_code: res.code, expires_at: res.expires_at } : prev,
+      );
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Failed to refresh WhatsApp code");
+    } finally {
+      setRefreshingCode(false);
+    }
   }
 
   async function handleLanguageChange(nextLanguage: ReplyLanguage) {
     setReplyLanguage(nextLanguage);
+    setChatError(null);
     try {
       await apiRequest<{ reply_language: ReplyLanguage }>("/guest/language", {
         method: "PATCH",
@@ -126,6 +215,7 @@ export function GuestPage() {
 
   async function handleVerification(taskId: string, action: "confirm" | "report-issue") {
     setBusyTaskId(taskId);
+    setChatError(null);
     try {
       await apiRequest(`/guest/requests/${taskId}/${action}`, {
         method: "POST",
@@ -133,18 +223,21 @@ export function GuestPage() {
       });
       await loadChat();
       await loadRequests();
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Failed to update request status");
     } finally {
       setBusyTaskId(null);
     }
   }
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending]);
+    if (activeTab === "chat") {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, sending, activeTab]);
 
-  async function handleSend(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = input.trim();
+  async function sendMessageText(rawText: string) {
+    const text = rawText.trim();
     if (!text || sending) {
       return;
     }
@@ -182,255 +275,481 @@ export function GuestPage() {
     }
   }
 
+  async function handleSend(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await sendMessageText(input);
+  }
+
   return (
-    <main className="min-h-screen p-6">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <header className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl font-semibold tracking-tight text-white">Tamam</h1>
-              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium uppercase text-emerald-400">
-                {user?.role}
-              </span>
-            </div>
-            <p className="mt-1 text-sm text-slate-400">{user?.name} · Guest Concierge</p>
-          </div>
-
-          <button
-            type="button"
-            onClick={logout}
-            className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition hover:bg-slate-700"
-          >
-            Log out
-          </button>
-        </header>
-
-        <section className="flex flex-col rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-white">Chat with Tamam</h2>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Ask for housekeeping, maintenance, dining, or front desk assistance.
+    <div className="min-h-[100dvh] bg-sand/70 text-ink">
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col bg-ivory shadow-royal-lg sm:border-x sm:border-line">
+        {/* Sticky Mobile Header */}
+        <header className="sticky top-0 z-30 border-b border-gold-500/30 bg-navy-950 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] text-ivory">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-lg font-semibold tracking-wide text-gold-300">
+                  Al Noor Grand Dubai
+                </span>
+              </div>
+              <p className="mt-0.5 truncate text-xs text-ivory/80">
+                {user?.name ?? "Guest"} · {roomNumber ? `Room ${roomNumber}` : "Guest Suite"}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
+
+            <div className="flex items-center gap-2">
+              <ThemeToggle
+                compact
+                className="border-gold-500/30 bg-navy-900 text-ivory hover:bg-navy-800"
+              />
               <button
                 type="button"
-                onClick={() => setShowWaPanel((prev) => !prev)}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                onClick={logout}
+                aria-label="Log out"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-gold-500/30 bg-navy-900 px-3 text-xs font-medium text-ivory transition hover:bg-navy-800"
               >
-                <span>Link WhatsApp</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                    waStatus?.linked
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
-                >
-                  {waStatus?.linked ? "linked" : "unlinked"}
-                </span>
+                <LogOut className="h-4 w-4 text-gold-300" />
+                <span>Log out</span>
               </button>
-
-              <label className="flex items-center gap-2 text-xs text-slate-400">
-                <span>Reply in</span>
-                <select
-                  value={replyLanguage}
-                  onChange={(e) => void handleLanguageChange(e.target.value as ReplyLanguage)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
-                >
-                  {LANGUAGE_OPTIONS.map((opt) => (
-                    <option key={opt.code} value={opt.code}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
             </div>
+          </div>
+
+          {/* Language selector + WhatsApp link */}
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowWaPanel((prev) => !prev)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-gold-500/35 bg-navy-900 px-3 text-xs font-medium text-ivory transition hover:bg-navy-800"
+            >
+              <MessageSquare className="h-3.5 w-3.5 text-gold-300" />
+              <span>WhatsApp</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                  waStatus?.linked
+                    ? "bg-success text-white"
+                    : "bg-navy-800 text-gold-300"
+                }`}
+              >
+                {waStatus?.linked ? "Linked" : "Link"}
+              </span>
+            </button>
+
+            <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-gold-500/35 bg-navy-900 px-2.5 text-xs text-ivory">
+              <Globe className="h-3.5 w-3.5 shrink-0 text-gold-300" />
+              <select
+                aria-label="Reply language"
+                value={replyLanguage}
+                onChange={(e) => void handleLanguageChange(e.target.value as ReplyLanguage)}
+                className="min-h-[40px] bg-transparent pr-1 text-xs font-medium text-ivory focus:outline-none"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code} className="bg-navy-950 text-ivory">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
           {showWaPanel && waStatus && (
-            <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
+            <div className="mt-2.5 rounded-xl border border-gold-500/35 bg-navy-900 p-3 text-xs text-ivory">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="leading-relaxed">
                   {waStatus.linked ? (
-                    <span className="text-emerald-300">
-                      Linked number: <span className="font-mono">{waStatus.whatsapp_number}</span>
+                    <span className="text-gold-300">
+                      Linked number:{" "}
+                      <span className="font-mono font-semibold text-ivory">
+                        {waStatus.whatsapp_number}
+                      </span>
                     </span>
                   ) : (
                     <span>
                       Send{" "}
-                      <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-emerald-300">
+                      <code className="rounded bg-navy-950 px-1.5 py-0.5 font-mono font-semibold text-gold-300">
                         LINK {waStatus.link_code}
                       </code>{" "}
-                      to the hotel&apos;s WhatsApp number (valid 15 minutes).
+                      to the hotel&apos;s WhatsApp number (valid 15 min).
                     </span>
                   )}
                 </div>
                 {!waStatus.linked && (
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={refreshingCode}
                     onClick={() => void handleRefreshLinkCode()}
-                    className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                    className="min-h-[44px] border-gold-500/50 text-gold-300"
                   >
-                    New code
-                  </button>
+                    <RefreshCw className={`h-3.5 w-3.5 ${refreshingCode ? "animate-spin" : ""}`} />
+                    <span>New code</span>
+                  </Button>
                 )}
               </div>
             </div>
           )}
 
-          <div className="mt-4 max-h-80 min-h-[180px] space-y-3 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-4">
-            {messages.length === 0 && !sending ? (
-              <p className="py-8 text-center text-xs text-slate-500">
-                Say hello or tell us what you need for your room.
-              </p>
-            ) : (
-              messages.map((msg) => {
-                const isUser = msg.role === "user";
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
-                  >
-                    <div
-                      dir="auto"
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm ${
-                        isUser
-                          ? "bg-emerald-600 text-white"
-                          : "border border-slate-800 bg-slate-900 text-slate-100"
-                      }`}
-                    >
-                      {msg.content}
-                    </div>
-                    <span className="mt-1 text-[10px] text-slate-500">
-                      {msg.channel === "whatsapp" ? "WhatsApp" : "web"}
-                    </span>
-                    {!isUser && msg.tasks_created && msg.tasks_created.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {msg.tasks_created.map((chip) => (
-                          <span
-                            key={chip.id}
-                            className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300"
-                          >
-                            Request created: {chip.title}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
+          {/* Segmented View Switcher */}
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-navy-900 p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab("chat")}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg text-xs font-semibold transition ${
+                activeTab === "chat"
+                  ? "bg-gold-500 text-navy-950 shadow-sm"
+                  : "text-ivory/80 hover:text-ivory"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Concierge</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("requests")}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg text-xs font-semibold transition ${
+                activeTab === "requests"
+                  ? "bg-gold-500 text-navy-950 shadow-sm"
+                  : "text-ivory/80 hover:text-ivory"
+              }`}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>My Requests ({requests.length})</span>
+              {pendingConfirmations > 0 && (
+                <span className="rounded-full bg-danger px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {pendingConfirmations}
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
 
-            {sending && (
-              <div className="flex items-start">
-                <div className="rounded-2xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs text-slate-400">
-                  Tamam is typing...
-                </div>
+        {/* Error Toast */}
+        {chatError && (
+          <div className="px-4 pt-3">
+            <Toast tone="danger" message={chatError} />
+          </div>
+        )}
+
+        {/* Main Content */}
+        {activeTab === "chat" ? (
+          <>
+            {pendingConfirmations > 0 && (
+              <div className="px-4 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("requests")}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-gold-500/50 bg-sand px-3.5 py-2 text-left text-xs font-semibold text-ink transition hover:bg-gold-300/30"
+                >
+                  <span>
+                    {pendingConfirmations} completed{" "}
+                    {pendingConfirmations === 1 ? "request awaits" : "requests await"} your
+                    confirmation
+                  </span>
+                  <span className="text-gold-700 underline">Review</span>
+                </button>
               </div>
             )}
-            <div ref={chatEndRef} />
-          </div>
 
-          {chatError && (
-            <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {chatError}
-            </p>
-          )}
-
-          <form onSubmit={(e) => void handleSend(e)} className="mt-3 flex gap-2">
-            <input
-              type="text"
-              required
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Message Tamam..."
-              disabled={sending}
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
-            />
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+            <main
+              dir={isRtl ? "rtl" : "ltr"}
+              lang={replyLanguage}
+              className="flex-1 space-y-3.5 overflow-y-auto bg-gradient-to-b from-ivory via-ivory to-sand/50 px-4 py-4"
             >
-              Send
-            </button>
-          </form>
-        </section>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h2 className="text-base font-semibold text-white">My requests</h2>
-          {requests.length === 0 ? (
-            <p className="mt-4 text-sm text-slate-400">No requests yet.</p>
-          ) : (
-            <ul className="mt-4 space-y-3">
-              {requests.map((req) => (
-                <li
-                  key={req.id}
-                  className="rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-sm"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <p className="font-medium text-slate-100">{req.title}</p>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {req.verification === "confirmed" && (
-                        <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                          verified
-                        </span>
-                      )}
-                      {req.verification === "reopened" && (
-                        <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
-                          reopened
-                        </span>
-                      )}
-                      {req.verification === "unconfirmed" && (
-                        <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
-                          unconfirmed
-                        </span>
-                      )}
-                      <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium capitalize text-emerald-400">
-                        {req.status}
+              {loadingInitial ? (
+                <div className="space-y-3 py-2">
+                  <Skeleton className="h-16 w-4/5 rounded-2xl" />
+                  <Skeleton className="ml-auto h-12 w-3/5 rounded-2xl" />
+                  <Skeleton className="h-20 w-4/5 rounded-2xl" />
+                </div>
+              ) : messages.length === 0 && !sending ? (
+                <div className="flex flex-col justify-center py-4">
+                  <Card className="border-gold-500/40 bg-ivory p-5">
+                    <div className="flex items-center gap-2 text-gold-700">
+                      <Sparkles className="h-4 w-4" />
+                      <span className="text-xs font-semibold uppercase tracking-wider">
+                        Tamam Concierge
                       </span>
                     </div>
-                  </div>
-                  {req.description && req.description !== req.title && (
-                    <p className="mt-1 text-xs text-slate-400">{req.description}</p>
-                  )}
-                  {(req.note_en || req.note) && (
-                    <p className="mt-1 text-xs text-emerald-300">
-                      Staff note: {req.note_en || req.note}
+                    <h2 className="mt-2 font-display text-2xl font-semibold text-ink">
+                      Welcome to Al Noor Grand
+                    </h2>
+                    <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                      Ask for housekeeping, room comfort, dining reservations, or front desk
+                      assistance in your preferred language.
                     </p>
-                  )}
-                  <div className="mt-2 flex items-center gap-4 text-xs text-slate-400">
-                    <span>Room {req.room ?? "—"}</span>
-                    <span>{req.department}</span>
-                    <span>{new Date(req.created_at).toLocaleString()}</span>
-                  </div>
-                  {req.verification === "pending" && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busyTaskId === req.id}
-                        onClick={() => void handleVerification(req.id, "confirm")}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        Yes, resolved
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyTaskId === req.id}
-                        onClick={() => void handleVerification(req.id, "report-issue")}
-                        className="rounded-lg bg-rose-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        Not resolved
-                      </button>
+
+                    <div className="mt-4 space-y-2">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted">
+                        Suggested requests
+                      </p>
+                      {SUGGESTED_REQUESTS[replyLanguage].map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          dir="auto"
+                          onClick={() => void sendMessageText(suggestion)}
+                          className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border border-gold-500/45 bg-sand/70 px-3.5 py-2.5 text-start text-sm font-medium text-ink transition hover:border-gold-700 hover:bg-sand"
+                        >
+                          <span>{suggestion}</span>
+                          <Send className="h-3.5 w-3.5 shrink-0 text-gold-700" />
+                        </button>
+                      ))}
                     </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                  </Card>
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  const isUser = msg.role === "user";
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`animate-slide-in flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                    >
+                      <div
+                        dir="auto"
+                        className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
+                          isUser
+                            ? "rounded-be-sm border border-gold-500/40 border-e-4 border-e-gold-500 bg-navy-900 text-ivory"
+                            : "rounded-bs-sm border border-gold-500/50 bg-ivory text-ink"
+                        }`}
+                      >
+                        <p className="whitespace-pre-line">{msg.content}</p>
+
+                        {!isUser && msg.tasks_created && msg.tasks_created.length > 0 && (
+                          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-line pt-2">
+                            {msg.tasks_created.map((chip) => (
+                              <span
+                                key={chip.id}
+                                className="inline-flex items-center gap-1 rounded-full border border-gold-500/50 bg-sand px-2.5 py-1 text-[11px] font-semibold text-navy-900"
+                              >
+                                <CheckCircle2 className="h-3 w-3 text-success" />
+                                <span>{chip.title}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <span className="mt-1 px-1 text-[11px] text-muted">
+                        {msg.channel === "whatsapp" ? "WhatsApp" : "Web"} ·{" "}
+                        {new Date(msg.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+
+              {sending && (
+                <div className="flex items-start">
+                  <div className="flex items-center gap-2 rounded-2xl rounded-bs-sm border border-gold-500/50 bg-ivory px-4 py-3 text-xs font-medium text-muted shadow-sm">
+                    <span className="flex gap-1" aria-hidden="true">
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gold-700 [animation-delay:-0.2s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gold-700 [animation-delay:-0.1s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gold-700" />
+                    </span>
+                    <span>Tamam is typing...</span>
+                  </div>
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </main>
+
+            {/* Sticky Composer */}
+            <form
+              onSubmit={(e) => void handleSend(e)}
+              dir={isRtl ? "rtl" : "ltr"}
+              lang={replyLanguage}
+              className="sticky bottom-0 z-20 border-t border-line bg-ivory/95 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur"
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  required
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Message Tamam..."
+                  disabled={sending}
+                  className="min-h-[44px] flex-1 rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-gold-700 focus:outline-none disabled:opacity-50"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={sending || !input.trim()}
+                  aria-label="Send message"
+                  className="min-h-[44px] min-w-[44px] px-4"
+                >
+                  <Send className="h-4 w-4" />
+                  <span>Send</span>
+                </Button>
+              </div>
+            </form>
+          </>
+        ) : (
+          /* Requests & Status Timeline View */
+          <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+            {loadingInitial ? (
+              <div className="space-y-3">
+                <Skeleton className="h-36 w-full rounded-2xl" />
+                <Skeleton className="h-36 w-full rounded-2xl" />
+              </div>
+            ) : requests.length === 0 ? (
+              <EmptyState
+                title="No requests yet"
+                description="Start a conversation with Tamam in Concierge chat and your requests will appear here with live progress."
+                action={
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => setActiveTab("chat")}
+                    className="min-h-[44px]"
+                  >
+                    Open Concierge Chat
+                  </Button>
+                }
+              />
+            ) : (
+              <ul className="space-y-3.5">
+                {requests.map((req) => {
+                  const activeStep = getTimelineStepIndex(req);
+                  const isCancelled = req.status === "cancelled";
+
+                  return (
+                    <li key={req.id}>
+                      <Card className="border-line bg-white p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink">{req.title}</h3>
+                          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                            {req.verification === "confirmed" && (
+                              <Badge tone="gold" className="animate-gold-check gap-1">
+                                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                                <span>Done · Verified</span>
+                              </Badge>
+                            )}
+                            {req.verification === "reopened" && (
+                              <Badge tone="warning">Reopened</Badge>
+                            )}
+                            {req.verification === "unconfirmed" && (
+                              <Badge tone="neutral">Unconfirmed</Badge>
+                            )}
+                            <Badge
+                              tone={
+                                isCancelled
+                                  ? "danger"
+                                  : req.status === "completed"
+                                    ? "success"
+                                    : "navy"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        {req.description && req.description !== req.title && (
+                          <p className="mt-1.5 text-xs leading-relaxed text-muted">
+                            {req.description}
+                          </p>
+                        )}
+
+                        {(req.note_en || req.note) && (
+                          <div className="mt-2.5 rounded-xl border border-gold-500/35 bg-sand/70 px-3 py-2 text-xs text-ink">
+                            <span className="font-semibold text-gold-700">Staff note: </span>
+                            <span>{req.note_en || req.note}</span>
+                          </div>
+                        )}
+
+                        {/* 5-step Status Timeline */}
+                        {!isCancelled && (
+                          <div className="mt-3.5 rounded-xl border border-line bg-ivory/70 p-3">
+                            <div className="grid grid-cols-5 gap-1">
+                              {TIMELINE_STEPS.map((label, idx) => {
+                                const reached = idx <= activeStep;
+                                const isCurrent = idx === activeStep;
+                                return (
+                                  <div key={label} className="flex flex-col items-center text-center">
+                                    <div className="flex w-full items-center">
+                                      <div
+                                        className={`h-0.5 flex-1 ${
+                                          idx === 0
+                                            ? "bg-transparent"
+                                            : reached
+                                              ? "bg-gold-700"
+                                              : "bg-line"
+                                        }`}
+                                      />
+                                      <div
+                                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${
+                                          reached
+                                            ? "border-gold-700 bg-navy-900 text-gold-300"
+                                            : "border-line bg-white text-muted"
+                                        } ${isCurrent ? "ring-2 ring-gold-500/40" : ""}`}
+                                      >
+                                        {reached ? <Check className="h-3 w-3" /> : idx + 1}
+                                      </div>
+                                      <div
+                                        className={`h-0.5 flex-1 ${
+                                          idx === TIMELINE_STEPS.length - 1
+                                            ? "bg-transparent"
+                                            : idx < activeStep
+                                              ? "bg-gold-700"
+                                              : "bg-line"
+                                        }`}
+                                      />
+                                    </div>
+                                    <span
+                                      className={`mt-1.5 text-[10px] leading-tight ${
+                                        reached ? "font-semibold text-ink" : "text-muted"
+                                      }`}
+                                    >
+                                      {label}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+                          <span>Room {req.room ?? "—"}</span>
+                          <span className="capitalize">{req.department.replace("_", " ")}</span>
+                          <span>{new Date(req.created_at).toLocaleString()}</span>
+                        </div>
+
+                        {req.verification === "pending" && (
+                          <div className="mt-3.5 grid grid-cols-2 gap-2 border-t border-line pt-3">
+                            <button
+                              type="button"
+                              disabled={busyTaskId === req.id}
+                              onClick={() => void handleVerification(req.id, "confirm")}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-success px-3 py-2 text-xs font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                              <span>Yes, resolved</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyTaskId === req.id}
+                              onClick={() => void handleVerification(req.id, "report-issue")}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-danger px-3 py-2 text-xs font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
+                            >
+                              <XCircle className="h-4 w-4" />
+                              <span>Not resolved</span>
+                            </button>
+                          </div>
+                        )}
+                      </Card>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </main>
+        )}
       </div>
-    </main>
+    </div>
   );
 }

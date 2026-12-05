@@ -1,20 +1,25 @@
 """Manager-only sandbox reset and read-only data browser endpoints."""
 
-from datetime import UTC, datetime
+import csv
+import io
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.analytics import compute_analytics, get_metric_drilldown
+from app.config import get_settings
 from app.db import db_manager
 from app.dependencies import require_role
+from app.eval_runner import start_eval_run
 from app.policy import format_approval_chat_message, serialize_approval
 from app.safety import mask_email, mask_phone, redact_pii
 from app.sandbox import HOTEL_NAME, SANDBOX_COLLECTIONS, reset_sandbox_data
 from app.schemas import (
     ApprovalApproveRequest,
     ApprovalRejectRequest,
+    EvalRunRequest,
     PIIRevealRequest,
     SettingsUpdateRequest,
     SimulationUpdateRequest,
@@ -106,24 +111,71 @@ async def list_collection_data(
     }
 
 
+def _build_audit_query(
+    *,
+    task_id: str | None,
+    actor_type: str | None,
+    action: str | None,
+    start_date: str | None,
+    end_date: str | None,
+) -> dict[str, Any]:
+    """Build a MongoDB filter dict for audit_events."""
+    query: dict[str, Any] = {}
+    if task_id and task_id.strip():
+        query["task_id"] = task_id.strip()
+    if actor_type and actor_type.strip():
+        query["actor.type"] = actor_type.strip()
+    if action and action.strip():
+        query["action"] = action.strip()
+
+    ts_filter: dict[str, datetime] = {}
+    if start_date and start_date.strip():
+        try:
+            dt = datetime.fromisoformat(start_date.strip())
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            ts_filter["$gte"] = dt
+        except ValueError:
+            pass
+    if end_date and end_date.strip():
+        try:
+            dt = datetime.fromisoformat(end_date.strip())
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            if len(end_date.strip()) == 10:
+                dt = dt + timedelta(days=1)
+            ts_filter["$lt"] = dt
+        except ValueError:
+            pass
+    if ts_filter:
+        query["timestamp"] = ts_filter
+    return query
+
+
 @router.get("/audit")
 async def list_audit_events(
     _current_user: ManagerUser,
     task_id: str | None = Query(None),
+    actor_type: str | None = Query(None),
     action: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
     skip: int = Query(0, ge=0),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=200),
 ) -> dict[str, Any]:
-    """Return append-only audit events with optional task_id/action filters and paging."""
+    """Return append-only audit events with filters, ordering, and paging."""
     db = db_manager.get_database()
-    query: dict[str, Any] = {}
-    if task_id:
-        query["task_id"] = task_id.strip()
-    if action:
-        query["action"] = action.strip()
-
+    query = _build_audit_query(
+        task_id=task_id,
+        actor_type=actor_type,
+        action=action,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    sort_dir = 1 if order == "asc" else -1
     total = await db["audit_events"].count_documents(query)
-    cursor = db["audit_events"].find(query).sort("timestamp", -1).skip(skip).limit(limit)
+    cursor = db["audit_events"].find(query).sort("timestamp", sort_dir).skip(skip).limit(limit)
     items = []
     async for doc in cursor:
         ev = serialize_audit(doc)
@@ -137,6 +189,67 @@ async def list_audit_events(
         "limit": limit,
         "items": items,
     }
+
+
+@router.get("/audit/export")
+async def export_audit_csv(
+    current_user: ManagerUser,
+    task_id: str | None = Query(None),
+    actor_type: str | None = Query(None),
+    action: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+) -> Response:
+    """Export filtered audit events as CSV (with masked PII) and record an audit.exported event."""
+    db = db_manager.get_database()
+    query = _build_audit_query(
+        task_id=task_id,
+        actor_type=actor_type,
+        action=action,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    cursor = db["audit_events"].find(query).sort("timestamp", 1)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        ["timestamp", "task_id", "action", "actor_id", "actor_role", "actor_type", "status_before", "status_after", "note"]
+    )
+    async for doc in cursor:
+        ev = serialize_audit(doc)
+        actor = ev.get("actor", {})
+        writer.writerow(
+            [
+                ev["timestamp"],
+                ev["task_id"],
+                ev["action"],
+                actor.get("id", ""),
+                actor.get("role", ""),
+                actor.get("type", ""),
+                ev.get("status_before") or "",
+                ev["status_after"],
+                redact_pii(ev.get("note") or ""),
+            ]
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="audit.exported",
+        task_id=task_id.strip() if task_id and task_id.strip() else "all",
+        status_before=None,
+        status_after="exported",
+        note=f"CSV export (actor_type={actor_type or 'all'}, action={action or 'all'})",
+    )
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="tamam-audit.csv"'},
+    )
 
 
 async def _get_guest_reply_language(db: Any, guest_id: str) -> str:
@@ -468,6 +581,60 @@ async def read_analytics_drilldown(
     return await get_metric_drilldown(db, metric=metric, range_key=range_key)
 
 
+@router.get("/eval/config")
+async def read_eval_config(_current_user: ManagerUser) -> dict[str, Any]:
+    """Return whether EVAL_ENABLED is active."""
+    return {"eval_enabled": get_settings().eval_enabled}
+
+
+@router.post("/eval/run")
+async def trigger_eval_run(
+    payload: EvalRunRequest,
+    _current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Start an evaluation suite run in the background (only when EVAL_ENABLED=true)."""
+    if not get_settings().eval_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Evaluation runner is disabled (EVAL_ENABLED=false)",
+        )
+    db = db_manager.get_database()
+    return await start_eval_run(db, categories=payload.categories, repeats=payload.repeats)
+
+
+@router.get("/eval/runs")
+async def list_eval_runs(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List past and active evaluation runs (excluding full result arrays)."""
+    db = db_manager.get_database()
+    cursor = db["eval_runs"].find({}, {"results": 0}).sort("started_at", -1).limit(50)
+    return [_serialize_doc(doc, mask_pii=False) async for doc in cursor]
+
+
+@router.get("/eval/runs/{run_id}")
+async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return full details, aggregates, and per-scenario results for one eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one({"_id": oid})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/eval/runs/{run_id}/progress")
+async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return lightweight progress and status for an eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one(
+        {"_id": oid},
+        {"status": 1, "progress": 1, "error": 1, "started_at": 1, "finished_at": 1},
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
 @router.post("/approvals/{approval_id}/reject")
 async def reject_request(
     approval_id: str,
@@ -747,6 +914,60 @@ async def read_analytics_drilldown(
     """Return the exact tasks or events behind an analytics metric."""
     db = db_manager.get_database()
     return await get_metric_drilldown(db, metric=metric, range_key=range_key)
+
+
+@router.get("/eval/config")
+async def read_eval_config(_current_user: ManagerUser) -> dict[str, Any]:
+    """Return whether EVAL_ENABLED is active."""
+    return {"eval_enabled": get_settings().eval_enabled}
+
+
+@router.post("/eval/run")
+async def trigger_eval_run(
+    payload: EvalRunRequest,
+    _current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Start an evaluation suite run in the background (only when EVAL_ENABLED=true)."""
+    if not get_settings().eval_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Evaluation runner is disabled (EVAL_ENABLED=false)",
+        )
+    db = db_manager.get_database()
+    return await start_eval_run(db, categories=payload.categories, repeats=payload.repeats)
+
+
+@router.get("/eval/runs")
+async def list_eval_runs(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List past and active evaluation runs (excluding full result arrays)."""
+    db = db_manager.get_database()
+    cursor = db["eval_runs"].find({}, {"results": 0}).sort("started_at", -1).limit(50)
+    return [_serialize_doc(doc, mask_pii=False) async for doc in cursor]
+
+
+@router.get("/eval/runs/{run_id}")
+async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return full details, aggregates, and per-scenario results for one eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one({"_id": oid})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/eval/runs/{run_id}/progress")
+async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return lightweight progress and status for an eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one(
+        {"_id": oid},
+        {"status": 1, "progress": 1, "error": 1, "started_at": 1, "finished_at": 1},
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
 
 
 @router.get("/agent-runs")
@@ -1098,6 +1319,60 @@ async def read_analytics_drilldown(
     return await get_metric_drilldown(db, metric=metric, range_key=range_key)
 
 
+@router.get("/eval/config")
+async def read_eval_config(_current_user: ManagerUser) -> dict[str, Any]:
+    """Return whether EVAL_ENABLED is active."""
+    return {"eval_enabled": get_settings().eval_enabled}
+
+
+@router.post("/eval/run")
+async def trigger_eval_run(
+    payload: EvalRunRequest,
+    _current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Start an evaluation suite run in the background (only when EVAL_ENABLED=true)."""
+    if not get_settings().eval_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Evaluation runner is disabled (EVAL_ENABLED=false)",
+        )
+    db = db_manager.get_database()
+    return await start_eval_run(db, categories=payload.categories, repeats=payload.repeats)
+
+
+@router.get("/eval/runs")
+async def list_eval_runs(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List past and active evaluation runs (excluding full result arrays)."""
+    db = db_manager.get_database()
+    cursor = db["eval_runs"].find({}, {"results": 0}).sort("started_at", -1).limit(50)
+    return [_serialize_doc(doc, mask_pii=False) async for doc in cursor]
+
+
+@router.get("/eval/runs/{run_id}")
+async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return full details, aggregates, and per-scenario results for one eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one({"_id": oid})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/eval/runs/{run_id}/progress")
+async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return lightweight progress and status for an eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one(
+        {"_id": oid},
+        {"status": 1, "progress": 1, "error": 1, "started_at": 1, "finished_at": 1},
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
 @router.post("/approvals/{approval_id}/reject")
 async def reject_request(
     approval_id: str,
@@ -1377,3 +1652,57 @@ async def read_analytics_drilldown(
     """Return the exact tasks or events behind an analytics metric."""
     db = db_manager.get_database()
     return await get_metric_drilldown(db, metric=metric, range_key=range_key)
+
+
+@router.get("/eval/config")
+async def read_eval_config(_current_user: ManagerUser) -> dict[str, Any]:
+    """Return whether EVAL_ENABLED is active."""
+    return {"eval_enabled": get_settings().eval_enabled}
+
+
+@router.post("/eval/run")
+async def trigger_eval_run(
+    payload: EvalRunRequest,
+    _current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Start an evaluation suite run in the background (only when EVAL_ENABLED=true)."""
+    if not get_settings().eval_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Evaluation runner is disabled (EVAL_ENABLED=false)",
+        )
+    db = db_manager.get_database()
+    return await start_eval_run(db, categories=payload.categories, repeats=payload.repeats)
+
+
+@router.get("/eval/runs")
+async def list_eval_runs(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List past and active evaluation runs (excluding full result arrays)."""
+    db = db_manager.get_database()
+    cursor = db["eval_runs"].find({}, {"results": 0}).sort("started_at", -1).limit(50)
+    return [_serialize_doc(doc, mask_pii=False) async for doc in cursor]
+
+
+@router.get("/eval/runs/{run_id}")
+async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return full details, aggregates, and per-scenario results for one eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one({"_id": oid})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/eval/runs/{run_id}/progress")
+async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
+    """Return lightweight progress and status for an eval run."""
+    db = db_manager.get_database()
+    oid = parse_object_id(run_id, "EvalRun")
+    doc = await db["eval_runs"].find_one(
+        {"_id": oid},
+        {"status": 1, "progress": 1, "error": 1, "started_at": 1, "finished_at": 1},
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
+    return _serialize_doc(doc, mask_pii=False)

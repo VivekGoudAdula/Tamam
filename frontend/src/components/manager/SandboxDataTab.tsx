@@ -1,4 +1,6 @@
+import { Eye, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Badge, Button, Card, EmptyState, Modal, Skeleton, Table, Toast } from "../ui";
 import { apiRequest } from "../../lib/api";
 
 const COLLECTIONS = [
@@ -45,7 +47,7 @@ function formatCellValue(value: unknown): string {
 }
 
 /**
- * Manager Sandbox Data tab with collection count cards, paged tables, and reset modal.
+ * Manager Sandbox Data tab with collection count cards, masked PII reveal, and reset modal.
  */
 export function SandboxDataTab() {
   const [summary, setSummary] = useState<DataSummaryResponse | null>(null);
@@ -104,6 +106,7 @@ export function SandboxDataTab() {
       await apiRequest("/manager/sandbox/reset", { method: "POST" });
       setConfirmOpen(false);
       setSkip(0);
+      setRevealedRows({});
       await loadSummary();
       await loadCollection(activeTab, 0);
       setStatusMessage("Sandbox data reset complete.");
@@ -122,188 +125,165 @@ export function SandboxDataTab() {
   const endRow = Math.min(skip + PAGE_SIZE, total);
 
   return (
-    <>
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white">Sandbox data</h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Last reset:{" "}
-              <span className="font-mono text-slate-300">
-                {summary?.last_reset ?? "Never"}
-              </span>
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setConfirmOpen(true)}
-            disabled={resetting}
-            className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-amber-500 disabled:opacity-50"
-          >
-            Reset sandbox data
-          </button>
-        </div>
-
-        {statusMessage && (
-          <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-            {statusMessage}
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="font-display text-3xl font-semibold text-navy-950">Sandbox Data</h2>
+          <p className="mt-1 text-sm text-muted">
+            Deterministic synthetic hotel data for Al Noor Grand Dubai. Last reset:{" "}
+            <span className="font-mono tabular-nums text-ink">
+              {summary?.last_reset
+                ? new Date(summary.last_reset).toLocaleString("en-GB", {
+                    timeZone: "Asia/Dubai",
+                  })
+                : "Never"}
+            </span>
           </p>
-        )}
-
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
-          {COLLECTIONS.map((col) => {
-            const isSelected = activeTab === col;
-            return (
-              <button
-                key={col}
-                type="button"
-                onClick={() => handleSelectTab(col)}
-                className={`rounded-lg border p-3 text-left transition ${
-                  isSelected
-                    ? "border-emerald-500 bg-emerald-500/10"
-                    : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
-                }`}
-              >
-                <div className="text-xs capitalize text-slate-400">{col}</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-white">
-                  {summary?.counts[col] ?? "—"}
-                </div>
-              </button>
-            );
-          })}
         </div>
 
-        <div className="mt-6 flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-          {COLLECTIONS.map((col) => (
+        <Button
+          size="sm"
+          disabled={resetting}
+          onClick={() => setConfirmOpen(true)}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>Reset sandbox data</span>
+        </Button>
+      </div>
+
+      {statusMessage && <Toast tone="success" message={statusMessage} />}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+        {COLLECTIONS.map((col) => {
+          const isSelected = activeTab === col;
+          return (
             <button
               key={col}
               type="button"
               onClick={() => handleSelectTab(col)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition ${
-                activeTab === col
-                  ? "bg-slate-800 text-white"
-                  : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-200"
+              className={`rounded-2xl border p-3.5 text-left transition ${
+                isSelected
+                  ? "border-gold-500 bg-navy-900 text-ivory shadow-royal"
+                  : "border-line bg-white text-ink hover:border-gold-500/60"
               }`}
             >
-              {col}
+              <div className={`text-xs capitalize ${isSelected ? "text-gold-300" : "text-muted"}`}>
+                {col}
+              </div>
+              <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+                {summary?.counts[col] ?? "—"}
+              </div>
             </button>
-          ))}
-        </div>
+          );
+        })}
+      </div>
 
-        <div className="mt-4 overflow-x-auto">
-          {loadingTable ? (
-            <p className="py-8 text-center text-sm text-slate-400">Loading {activeTab}...</p>
-          ) : !pageData || pageData.items.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-400">
-              No records in {activeTab}. Click &ldquo;Reset sandbox data&rdquo; to seed.
-            </p>
-          ) : (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-800 text-slate-400">
-                  {columns.map((col) => (
-                    <th key={col} className="whitespace-nowrap px-3 py-2 font-medium">
-                      {col}
-                    </th>
-                  ))}
-                  {PII_COLLECTIONS.has(activeTab) && (
-                    <th className="whitespace-nowrap px-3 py-2 font-medium">PII</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {pageData.items.map((item, idx) => {
-                  const rowId = String(item.id ?? idx);
-                  const displayRow = revealedRows[rowId] ?? item;
-                  const isRevealed = Boolean(revealedRows[rowId]);
-                  return (
-                    <tr key={rowId} className="hover:bg-slate-950/40">
-                      {columns.map((col) => (
-                        <td
-                          key={col}
-                          className="max-w-xs truncate whitespace-nowrap px-3 py-2 font-mono text-slate-200"
-                        >
-                          {formatCellValue(displayRow[col])}
-                        </td>
-                      ))}
-                      {PII_COLLECTIONS.has(activeTab) && (
-                        <td className="whitespace-nowrap px-3 py-2">
-                          {isRevealed ? (
-                            <span className="text-[11px] text-emerald-400">Revealed</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void handleReveal(rowId)}
-                              className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800"
-                            >
-                              Reveal
-                            </button>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+      <Card>
+        {loadingTable ? (
+          <div className="space-y-2">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : !pageData || pageData.items.length === 0 ? (
+          <EmptyState
+            title={`No records in ${activeTab}`}
+            description='Click "Reset sandbox data" to populate synthetic hotel records.'
+          />
+        ) : (
+          <Table>
+            <thead className="sticky top-0 bg-sand text-muted">
+              <tr>
+                {columns.map((col) => (
+                  <th key={col} className="whitespace-nowrap px-3 py-2.5 font-medium">
+                    {col}
+                  </th>
+                ))}
+                {PII_COLLECTIONS.has(activeTab) && (
+                  <th className="whitespace-nowrap px-3 py-2.5 font-medium">PII</th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {pageData.items.map((item, idx) => {
+                const rowId = String(item.id ?? idx);
+                const displayRow = revealedRows[rowId] ?? item;
+                const isRevealed = Boolean(revealedRows[rowId]);
+                return (
+                  <tr key={rowId} className="transition hover:bg-ivory">
+                    {columns.map((col) => (
+                      <td
+                        key={col}
+                        className="max-w-xs truncate whitespace-nowrap px-3 py-2 font-mono text-ink"
+                      >
+                        {formatCellValue(displayRow[col])}
+                      </td>
+                    ))}
+                    {PII_COLLECTIONS.has(activeTab) && (
+                      <td className="whitespace-nowrap px-3 py-2">
+                        {isRevealed ? (
+                          <Badge tone="success">Revealed</Badge>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleReveal(rowId)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2 py-0.5 text-[11px] font-medium text-ink hover:border-gold-500"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>Reveal</span>
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        )}
 
-        <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
-          <span>
+        <div className="mt-4 flex items-center justify-between text-xs text-muted">
+          <span className="tabular-nums">
             Showing {startRow}–{endRow} of {total}
           </span>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="secondary"
               onClick={() => setSkip(Math.max(0, skip - PAGE_SIZE))}
               disabled={skip === 0 || loadingTable}
-              className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              className="border-line text-ink"
             >
               Previous
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
               onClick={() => setSkip(skip + PAGE_SIZE)}
               disabled={skip + PAGE_SIZE >= total || loadingTable}
-              className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              className="border-line text-ink"
             >
               Next
-            </button>
+            </Button>
           </div>
         </div>
-      </section>
+      </Card>
 
-      {confirmOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
-            <h3 className="text-base font-semibold text-white">Reset sandbox data?</h3>
-            <p className="mt-2 text-sm text-slate-400">
-              This wipes and recreates all sandbox hotel collections, tasks, and audit events for Al
-              Noor Grand Dubai. User accounts are not affected.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmOpen(false)}
-                disabled={resetting}
-                className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmReset()}
-                disabled={resetting}
-                className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-              >
-                {resetting ? "Resetting..." : "Confirm reset"}
-              </button>
-            </div>
-          </div>
+      <Modal
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title="Reset sandbox data?"
+        subtitle="This wipes and recreates all synthetic hotel collections, tasks, and audit events for Al Noor Grand Dubai. User accounts and saved eval runs are preserved."
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setConfirmOpen(false)} disabled={resetting}>
+            Cancel
+          </Button>
+          <Button onClick={() => void handleConfirmReset()} disabled={resetting}>
+            {resetting ? "Resetting..." : "Confirm reset"}
+          </Button>
         </div>
-      )}
-    </>
+      </Modal>
+    </div>
   );
 }

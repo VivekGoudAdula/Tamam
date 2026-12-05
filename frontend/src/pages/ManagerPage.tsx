@@ -1,13 +1,38 @@
+import {
+  Activity,
+  AlertOctagon,
+  Award,
+  Bot,
+  Calculator,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Database,
+  FileSearch,
+  Languages,
+  LogOut,
+  Menu,
+  ShieldAlert,
+  Sliders,
+  UserCheck,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { AgentRunsTab } from "../components/manager/AgentRunsTab";
+import { AlertsTab } from "../components/manager/AlertsTab";
 import { ApprovalsTab } from "../components/manager/ApprovalsTab";
 import { AuditLogTab } from "../components/manager/AuditLogTab";
 import { DemoControlsTab } from "../components/manager/DemoControlsTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
+import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
 import { SandboxDataTab } from "../components/manager/SandboxDataTab";
+import { ScorecardTab } from "../components/manager/ScorecardTab";
 import { SecurityTab } from "../components/manager/SecurityTab";
 import { TaskBoardTab } from "../components/manager/TaskBoardTab";
 import { TranslationsTab } from "../components/manager/TranslationsTab";
+import { Badge, Button, ThemeToggle } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { apiRequest } from "../lib/api";
 
@@ -15,12 +40,15 @@ type ManagerTab =
   | "overview"
   | "board"
   | "approvals"
-  | "audit"
+  | "alerts"
   | "agent-runs"
   | "translations"
   | "security"
-  | "demo"
-  | "sandbox";
+  | "scorecard"
+  | "roi"
+  | "audit"
+  | "sandbox"
+  | "demo";
 
 interface AlertItem {
   id: string;
@@ -31,14 +59,25 @@ interface AlertItem {
   created_at: string;
 }
 
+function formatDubaiClock(): string {
+  return new Date().toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Dubai",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /**
- * Manager dashboard with live emergency alert banner and operational tabs.
+ * Manager application shell with collapsible sidebar, mobile bottom sheet, and Dubai top bar.
  */
 export function ManagerPage() {
   const { user, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<ManagerTab>("overview");
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [dubaiTime, setDubaiTime] = useState(formatDubaiClock);
 
   const pollStatus = useCallback(async () => {
     try {
@@ -57,6 +96,7 @@ export function ManagerPage() {
     void pollStatus();
     const timer = window.setInterval(() => {
       void pollStatus();
+      setDubaiTime(formatDubaiClock());
     }, 5000);
     return () => window.clearInterval(timer);
   }, [pollStatus]);
@@ -66,105 +106,272 @@ export function ManagerPage() {
     await pollStatus();
   }
 
+  const navGroups: {
+    label: string;
+    items: {
+      key: ManagerTab;
+      label: string;
+      icon: LucideIcon;
+      badge?: number;
+      danger?: boolean;
+    }[];
+  }[] = [
+    {
+      label: "Operations",
+      items: [
+        { key: "overview" as const, label: "Overview", icon: Activity },
+        { key: "board" as const, label: "Task board", icon: ClipboardList },
+        { key: "approvals" as const, label: "Approvals", icon: UserCheck, badge: pendingApprovals },
+        { key: "alerts" as const, label: "Emergency alerts", icon: AlertOctagon, badge: alerts.length, danger: true },
+      ],
+    },
+    {
+      label: "Intelligence",
+      items: [
+        { key: "agent-runs" as const, label: "Agent runs", icon: Bot },
+        { key: "translations" as const, label: "Translations", icon: Languages },
+        { key: "security" as const, label: "Security", icon: ShieldAlert },
+      ],
+    },
+    {
+      label: "Proof",
+      items: [
+        { key: "scorecard" as const, label: "Scorecard", icon: Award },
+        { key: "roi" as const, label: "ROI", icon: Calculator },
+        { key: "audit" as const, label: "Audit trail", icon: FileSearch },
+      ],
+    },
+    {
+      label: "Admin",
+      items: [
+        { key: "sandbox" as const, label: "Sandbox data", icon: Database },
+        { key: "demo" as const, label: "Demo controls", icon: Sliders },
+      ],
+    },
+  ];
+
+  function selectTab(tab: ManagerTab) {
+    setActiveTab(tab);
+    setMobileOpen(false);
+  }
+
   return (
-    <main className="min-h-screen p-6">
-      <div className="mx-auto max-w-7xl space-y-6">
-        {alerts.length > 0 && (
-          <div className="space-y-2">
-            {alerts.map((alert) => (
-              <div
-                key={alert.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/60 bg-rose-950/80 px-4 py-3 text-sm text-rose-100"
-              >
-                <div>
-                  <span className="mr-2 rounded bg-rose-600 px-2 py-0.5 text-xs font-bold uppercase text-white">
-                    EMERGENCY: {alert.type}
-                  </span>
-                  <span className="font-semibold">Room {alert.room}</span> ({alert.guest_name}) —{" "}
-                  <span>{alert.summary}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleAcknowledgeAlert(alert.id)}
-                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
-                >
-                  Acknowledge
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl font-semibold tracking-tight text-white">Tamam</h1>
-              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium uppercase text-emerald-400">
-                {user?.role}
+    <div className="flex min-h-screen bg-ivory text-ink print:bg-white">
+      <aside
+        className={`hidden shrink-0 flex-col border-r border-gold-500/20 bg-navy-950 text-ivory transition-all duration-200 md:flex print:hidden ${
+          collapsed ? "w-16" : "w-60"
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-gold-500/20 px-4 py-4">
+          {!collapsed && (
+            <Link to="/" className="flex items-baseline gap-2">
+              <span className="font-display text-2xl font-semibold text-ivory">Tamam</span>
+              <span lang="ar" dir="rtl" className="font-arabic text-sm text-gold-300">
+                تمام
               </span>
+            </Link>
+          )}
+          <button
+            type="button"
+            aria-label="Toggle sidebar"
+            onClick={() => setCollapsed((prev) => !prev)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-ivory"
+          >
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              {!collapsed && (
+                <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-gold-300/70">
+                  {group.label}
+                </div>
+              )}
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      title={item.label}
+                      onClick={() => selectTab(item.key)}
+                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition ${
+                        active
+                          ? "bg-navy-800 text-gold-300 shadow-sm"
+                          : "text-slate-300 hover:bg-white/5 hover:text-ivory"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!collapsed && <span className="truncate">{item.label}</span>}
+                      </span>
+                      {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                            item.danger
+                              ? "bg-danger text-white"
+                              : "bg-gold-500 text-navy-950"
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <p className="mt-1 text-sm text-slate-400">
-              {user?.name} · Al Noor Grand Dubai
-            </p>
-          </div>
+          ))}
+        </nav>
+      </aside>
 
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-white/95 px-6 py-3.5 backdrop-blur print:hidden">
           <div className="flex items-center gap-3">
-            <nav className="flex flex-wrap gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
-              {(
-                [
-                  ["overview", "Overview"],
-                  ["board", "Task Board"],
-                  ["approvals", "Approvals"],
-                  ["audit", "Audit Log"],
-                  ["agent-runs", "Agent runs"],
-                  ["translations", "Translations"],
-                  ["security", "Security"],
-                  ["demo", "Demo controls"],
-                  ["sandbox", "Sandbox Data"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setActiveTab(key)}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                    activeTab === key
-                      ? "bg-slate-800 text-white"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <span>{label}</span>
-                  {key === "approvals" && pendingApprovals > 0 && (
-                    <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-950">
-                      {pendingApprovals}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </nav>
-
             <button
               type="button"
-              onClick={logout}
-              className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 transition hover:bg-slate-700"
+              aria-label="Open navigation"
+              onClick={() => setMobileOpen(true)}
+              className="rounded-lg border border-line p-2 text-ink md:hidden"
             >
-              Log out
+              <Menu className="h-4 w-4" />
             </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-display text-lg font-semibold text-navy-950">
+                  Al Noor Grand Dubai
+                </span>
+                <Badge tone="gold">Sandbox</Badge>
+              </div>
+              <p className="text-[11px] text-muted">
+                Dubai time: <span className="font-mono tabular-nums">{dubaiTime}</span> (GST)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <ThemeToggle className="border-line text-ink" />
+            <div className="text-right text-xs">
+              <div className="font-semibold text-navy-950">{user?.name}</div>
+              <div className="text-[11px] uppercase tracking-wider text-muted">{user?.role}</div>
+            </div>
+            <Button variant="secondary" size="sm" onClick={logout} className="border-line text-ink">
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Log out</span>
+            </Button>
           </div>
         </header>
 
-        {activeTab === "overview" && <OverviewTab />}
-        {activeTab === "board" && <TaskBoardTab />}
-        {activeTab === "approvals" && (
-          <ApprovalsTab onPendingCountChange={setPendingApprovals} />
-        )}
-        {activeTab === "audit" && <AuditLogTab />}
-        {activeTab === "agent-runs" && <AgentRunsTab />}
-        {activeTab === "translations" && <TranslationsTab />}
-        {activeTab === "security" && <SecurityTab />}
-        {activeTab === "demo" && <DemoControlsTab />}
-        {activeTab === "sandbox" && <SandboxDataTab />}
+        <main className="flex-1 p-6 print:p-0">
+          <div className="mx-auto max-w-7xl space-y-6">
+            {alerts.length > 0 && (
+              <div className="space-y-2 print:hidden">
+                {alerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className="animate-soft-pulse flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-danger/50 bg-danger px-5 py-3.5 text-sm text-white shadow-royal"
+                  >
+                    <div className="flex items-center gap-3">
+                      <AlertOctagon className="h-5 w-5 shrink-0" />
+                      <div>
+                        <span className="mr-2 rounded bg-white/20 px-2 py-0.5 text-[11px] font-bold uppercase">
+                          EMERGENCY: {alert.type}
+                        </span>
+                        <span className="font-semibold">Room {alert.room}</span> ({alert.guest_name})
+                        {" — "}
+                        <span>{alert.summary}</span>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={() => void handleAcknowledgeAlert(alert.id)}
+                      className="bg-white text-danger border-white hover:bg-ivory"
+                    >
+                      Acknowledge
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div key={activeTab} className="animate-slide-in">
+              {activeTab === "overview" && <OverviewTab />}
+              {activeTab === "board" && <TaskBoardTab />}
+              {activeTab === "approvals" && (
+                <ApprovalsTab onPendingCountChange={setPendingApprovals} />
+              )}
+              {activeTab === "alerts" && <AlertsTab onAlertsChanged={() => void pollStatus()} />}
+              {activeTab === "agent-runs" && <AgentRunsTab />}
+              {activeTab === "translations" && <TranslationsTab />}
+              {activeTab === "security" && <SecurityTab />}
+              {activeTab === "scorecard" && <ScorecardTab />}
+              {activeTab === "roi" && <RoiCalculatorTab />}
+              {activeTab === "audit" && <AuditLogTab />}
+              {activeTab === "sandbox" && <SandboxDataTab />}
+              {activeTab === "demo" && <DemoControlsTab />}
+            </div>
+          </div>
+        </main>
       </div>
-    </main>
+
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col justify-end bg-navy-950/70 md:hidden print:hidden"
+          onClick={() => setMobileOpen(false)}
+        >
+          <div
+            className="max-h-[80vh] overflow-y-auto rounded-t-2xl border-t border-gold-500/30 bg-navy-950 p-5 text-ivory"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <span className="font-display text-xl font-semibold">Navigation</span>
+              <button
+                type="button"
+                aria-label="Close navigation"
+                onClick={() => setMobileOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-4">
+              {navGroups.map((group) => (
+                <div key={group.label}>
+                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-gold-300/70">
+                    {group.label}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => selectTab(item.key)}
+                          className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs font-medium ${
+                            activeTab === item.key
+                              ? "bg-navy-800 text-gold-300"
+                              : "bg-navy-900 text-slate-300"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

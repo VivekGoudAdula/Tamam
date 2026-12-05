@@ -132,15 +132,18 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     created_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
 
     # Aggregation 1: status, department, source breakdowns on tasks in range.
-    status_agg = await db["tasks"].aggregate(
+    status_cursor = await db["tasks"].aggregate(
         [{"$match": task_match}, {"$group": {"_id": "$status", "count": {"$sum": 1}}}]
-    ).to_list(length=20)
-    dept_agg = await db["tasks"].aggregate(
+    )
+    status_agg = await status_cursor.to_list(length=20)
+    dept_cursor = await db["tasks"].aggregate(
         [{"$match": task_match}, {"$group": {"_id": "$department", "count": {"$sum": 1}}}]
-    ).to_list(length=20)
-    source_agg = await db["tasks"].aggregate(
+    )
+    dept_agg = await dept_cursor.to_list(length=20)
+    source_cursor = await db["tasks"].aggregate(
         [{"$match": task_match}, {"$group": {"_id": "$source", "count": {"$sum": 1}}}]
-    ).to_list(length=20)
+    )
+    source_agg = await source_cursor.to_list(length=20)
 
     by_status = {row["_id"]: row["count"] for row in status_agg if row["_id"]}
     by_department = {row["_id"]: row["count"] for row in dept_agg if row["_id"]}

@@ -35,3 +35,7 @@ services:
         sync: false
       - key: WHATSAPP_API_VERSION
         value: v21.0
+      - key: EVAL_ENABLED
+        value: "false"
+      - key: DEMO_LOGIN_ENABLED
+        value: "false"

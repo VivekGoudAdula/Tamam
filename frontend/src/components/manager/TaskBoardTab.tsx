@@ -1,4 +1,13 @@
+import {
+  BedDouble,
+  Clock,
+  ConciergeBell,
+  Shield,
+  Utensils,
+  Wrench,
+} from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Badge, Button, Card, EmptyState, Input, Select, Toast } from "../ui";
 import { ApiError, apiRequest } from "../../lib/api";
 import {
   formatFeasibility,
@@ -40,6 +49,44 @@ const STATUS_COLUMNS: TaskStatus[] = [
   "cancelled",
 ];
 
+const PRIORITY_STRIPE: Record<TaskPriority, string> = {
+  urgent: "border-l-4 border-l-danger",
+  high: "border-l-4 border-l-warning",
+  normal: "border-l-4 border-l-royal",
+  low: "border-l-4 border-l-muted/50",
+};
+
+function DepartmentIcon({ department }: { department: Department }) {
+  const cls = "h-3.5 w-3.5 text-gold-700";
+  switch (department) {
+    case "housekeeping":
+      return <BedDouble className={cls} />;
+    case "engineering":
+      return <Wrench className={cls} />;
+    case "fnb":
+      return <Utensils className={cls} />;
+    case "security":
+      return <Shield className={cls} />;
+    default:
+      return <ConciergeBell className={cls} />;
+  }
+}
+
+function formatSlaCountdown(ackDueIso: string, status: TaskStatus): string {
+  if (status === "completed" || status === "cancelled") {
+    return "Closed";
+  }
+  const diffSec = Math.round((new Date(ackDueIso).getTime() - Date.now()) / 1000);
+  if (diffSec <= 0) {
+    const overdueMin = Math.max(1, Math.round(Math.abs(diffSec) / 60));
+    return `Overdue ${overdueMin}m`;
+  }
+  if (diffSec < 60) {
+    return `${diffSec}s left`;
+  }
+  return `${Math.ceil(diffSec / 60)}m left`;
+}
+
 function getCurrentUtcShift(): "morning" | "evening" | "night" {
   const hour = new Date().getUTCHours();
   if (hour >= 6 && hour < 14) {
@@ -52,9 +99,9 @@ function getCurrentUtcShift(): "morning" | "evening" | "night" {
 }
 
 /**
- * Manager task board with status columns, create form, shift-aware assign, and 5s polling.
+ * Manager task board with priority stripes, department icons, SLA countdown, and 5s polling.
  */
-export function TaskBoardTab() {
+export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [onShiftEmails, setOnShiftEmails] = useState<Set<string>>(new Set());
@@ -175,70 +222,75 @@ export function TaskBoardTab() {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="text-base font-semibold text-white">Create task</h2>
+      {!embedded && (
+        <div>
+          <h2 className="font-display text-3xl font-semibold text-navy-950">Task Board</h2>
+          <p className="mt-1 text-sm text-muted">
+            Live cross-department queue with SLA countdowns, shift-aware assignment, and recovery
+            tracking.
+          </p>
+        </div>
+      )}
+
+      <Card>
+        <h3 className="text-sm font-semibold text-navy-950">Create manual task</h3>
         <form
           onSubmit={(e) => void handleCreate(e)}
           className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6"
         >
-          <input
-            type="text"
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Title"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none lg:col-span-2"
-          />
-          <input
+          <div className="lg:col-span-2">
+            <Input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Task title"
+            />
+          </div>
+          <Input
             type="text"
             value={room}
             onChange={(e) => setRoom(e.target.value)}
             placeholder="Room (e.g. 305)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
           />
-          <select
+          <Select
             value={department}
             onChange={(e) => setDepartment(e.target.value as Department)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
           >
             {DEPARTMENTS.map((d) => (
               <option key={d} value={d}>
                 {d}
               </option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             value={priority}
             onChange={(e) => setPriority(e.target.value as TaskPriority)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
           >
             {PRIORITIES.map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>
             ))}
-          </select>
-          <button
-            type="submit"
-            disabled={creating}
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
+          </Select>
+          <Button type="submit" disabled={creating}>
             {creating ? "Creating..." : "Create"}
-          </button>
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Description (optional)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none sm:col-span-2 lg:col-span-6"
-          />
+          </Button>
+          <div className="sm:col-span-2 lg:col-span-6">
+            <Input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Description (optional)"
+            />
+          </div>
         </form>
         {error && (
-          <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </p>
+          <div className="mt-3">
+            <Toast tone="danger" message={error} />
+          </div>
         )}
-      </section>
+      </Card>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         {STATUS_COLUMNS.map((colStatus) => {
@@ -246,42 +298,35 @@ export function TaskBoardTab() {
           return (
             <div
               key={colStatus}
-              className="flex flex-col rounded-xl border border-slate-800 bg-slate-900 p-3"
+              className="flex flex-col rounded-2xl border border-line bg-sand/60 p-3"
             >
-              <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <div className="mb-3 flex items-center justify-between border-b border-line pb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-navy-900">
                   {colStatus}
                 </h3>
-                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-300">
+                <Badge tone="navy" className="tabular-nums">
                   {columnTasks.length}
-                </span>
+                </Badge>
               </div>
 
               <div className="space-y-3">
                 {columnTasks.length === 0 ? (
-                  <p className="py-4 text-center text-xs text-slate-500">Empty</p>
+                  <EmptyState title="Empty" />
                 ) : (
                   columnTasks.map((task) => {
                     const deptStaff = staff.filter((s) => s.department === task.department);
                     const overdue = isTaskOverdue(task);
+                    const countdown = formatSlaCountdown(task.ack_due_at, task.status);
                     return (
                       <div
                         key={task.id}
-                        className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs"
+                        className={`animate-slide-in space-y-2.5 rounded-xl border border-line bg-white p-3 text-xs shadow-sm transition hover:border-gold-500/50 ${PRIORITY_STRIPE[task.priority]}`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="font-medium text-slate-100">{task.title}</span>
+                          <span className="font-semibold text-navy-950">{task.title}</span>
                           <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                            {task.escalated && (
-                              <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-semibold uppercase text-white">
-                                escalated
-                              </span>
-                            )}
-                            {overdue && (
-                              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-rose-300">
-                                Overdue
-                              </span>
-                            )}
+                            {task.escalated && <Badge tone="danger">escalated</Badge>}
+                            {overdue && <Badge tone="danger">Overdue</Badge>}
                           </div>
                         </div>
 
@@ -290,60 +335,75 @@ export function TaskBoardTab() {
                           (task.reopen_count ?? 0) > 0 ||
                           task.reopened_by_guest ||
                           (task.verification && task.verification !== "none")) && (
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-1">
                             {(task.reminders ?? 0) > 0 && (
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                                reminded x{task.reminders}
-                              </span>
+                              <Badge tone="warning">reminded x{task.reminders}</Badge>
                             )}
                             {(task.reassign_count ?? 0) > 0 && (
-                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                                reassigned x{task.reassign_count}
-                              </span>
+                              <Badge tone="navy">reassigned x{task.reassign_count}</Badge>
                             )}
                             {(task.reopen_count ?? 0) > 0 && (
-                              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                                reopen x{task.reopen_count}
-                              </span>
+                              <Badge tone="danger">reopen x{task.reopen_count}</Badge>
                             )}
                             {task.reopened_by_guest && (
-                              <span className="rounded bg-rose-600/30 px-1.5 py-0.5 text-[10px] font-medium text-rose-200">
-                                reopened by guest
-                              </span>
+                              <Badge tone="danger">reopened by guest</Badge>
                             )}
                             {task.verification && task.verification !== "none" && (
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                                {task.verification === "confirmed" ? "verified" : task.verification}
-                              </span>
+                              <Badge
+                                tone={
+                                  task.verification === "confirmed" ? "success" : "neutral"
+                                }
+                              >
+                                {task.verification === "confirmed"
+                                  ? "verified"
+                                  : task.verification}
+                              </Badge>
                             )}
                           </div>
                         )}
 
-                        <div className="space-y-0.5 text-[11px] text-slate-400">
-                          <div>
-                            {task.department} · {task.priority}
-                            {task.room ? ` · Room ${task.room}` : ""}
+                        <div className="space-y-1 text-[11px] text-muted">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-medium text-ink">
+                              <DepartmentIcon department={task.department} />
+                              <span>{task.department}</span>
+                              {task.room ? ` · Room ${task.room}` : ""}
+                            </span>
+                            <span className="uppercase">{task.priority}</span>
+                          </div>
+                          <div className="inline-flex items-center gap-1 font-mono tabular-nums">
+                            <Clock className="h-3 w-3" />
+                            <span>{countdown}</span>
                           </div>
                           {task.assigned_to_name && (
-                            <div className="text-slate-300">Assigned: {task.assigned_to_name}</div>
+                            <div className="flex items-center gap-1.5 text-ink">
+                              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-navy-900 text-[9px] font-semibold text-gold-300">
+                                {task.assigned_to_name
+                                  .split(" ")
+                                  .filter(Boolean)
+                                  .slice(0, 2)
+                                  .map((part) => part[0]?.toUpperCase() ?? "")
+                                  .join("")}
+                              </span>
+                              <span>Assigned: {task.assigned_to_name}</span>
+                            </div>
                           )}
                           {task.assignee_history && task.assignee_history.length > 0 && (
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-[10px] text-muted">
                               History:{" "}
                               {task.assignee_history.map((h) => h.staff_name).join(" → ")}
                             </div>
                           )}
-                          <div>Ack due: {new Date(task.ack_due_at).toLocaleTimeString()}</div>
                           {formatFeasibility(task.feasibility) && (
-                            <div className="rounded border border-slate-800 bg-slate-900/80 px-2 py-1 text-[10px] text-amber-300">
+                            <div className="rounded-lg border border-gold-500/30 bg-sand/70 px-2 py-1 text-[10px] text-gold-700">
                               Feasibility: {formatFeasibility(task.feasibility)}
                             </div>
                           )}
                           {(task.note_en || task.note) && (
-                            <div className="rounded border border-slate-800 bg-slate-900/80 px-2 py-1 text-[10px] text-slate-300">
+                            <div className="rounded-lg border border-line bg-ivory px-2 py-1 text-[10px] text-ink">
                               <div>Note: {task.note_en || task.note}</div>
                               {task.note_en && task.note && task.note_en !== task.note && (
-                                <div dir="auto" className="mt-0.5 text-slate-500">
+                                <div dir="auto" className="mt-0.5 text-muted">
                                   Original: {task.note}
                                 </div>
                               )}
@@ -362,7 +422,7 @@ export function TaskBoardTab() {
                                     [task.id]: e.target.value,
                                   }))
                                 }
-                                className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200"
+                                className="min-w-0 flex-1 rounded-lg border border-line bg-ivory px-2 py-1 text-[11px] text-ink"
                               >
                                 {deptStaff.map((member) => (
                                   <option key={member.id} value={member.id}>
@@ -371,59 +431,62 @@ export function TaskBoardTab() {
                                   </option>
                                 ))}
                               </select>
-                              <button
-                                type="button"
+                              <Button
+                                size="sm"
+                                variant="secondary"
                                 disabled={busyId === task.id}
                                 onClick={() => void handleAssign(task.id, deptStaff[0]?.id)}
-                                className="rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-white hover:bg-slate-700"
+                                className="border-navy-800 px-2 py-1 text-[11px] text-navy-900"
                               >
                                 Assign
-                              </button>
+                              </Button>
                             </div>
                           )}
 
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           {task.status === "assigned" && (
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
                               disabled={busyId === task.id}
                               onClick={() => void handleTransition(task.id, "acknowledge")}
-                              className="rounded bg-emerald-700 px-2 py-1 text-[11px] text-white hover:bg-emerald-600"
+                              className="px-2 py-1 text-[11px]"
                             >
                               Acknowledge
-                            </button>
+                            </Button>
                           )}
                           {task.status === "acknowledged" && (
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
                               disabled={busyId === task.id}
                               onClick={() => void handleTransition(task.id, "complete")}
-                              className="rounded bg-emerald-700 px-2 py-1 text-[11px] text-white hover:bg-emerald-600"
+                              className="bg-success border-success text-white hover:bg-success/90 px-2 py-1 text-[11px]"
                             >
                               Complete
-                            </button>
+                            </Button>
                           )}
                           {(task.status === "open" ||
                             task.status === "assigned" ||
                             task.status === "acknowledged") && (
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
+                              variant="secondary"
                               disabled={busyId === task.id}
                               onClick={() => void handleTransition(task.id, "cancel")}
-                              className="rounded bg-rose-900/70 px-2 py-1 text-[11px] text-rose-200 hover:bg-rose-800"
+                              className="border-danger/40 text-danger hover:bg-danger/10 px-2 py-1 text-[11px]"
                             >
                               Cancel
-                            </button>
+                            </Button>
                           )}
                           {task.status === "completed" && (
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
+                              variant="secondary"
                               disabled={busyId === task.id}
                               onClick={() => void handleTransition(task.id, "reopen")}
-                              className="rounded bg-amber-700 px-2 py-1 text-[11px] text-white hover:bg-amber-600"
+                              className="border-warning/50 text-warning hover:bg-warning/10 px-2 py-1 text-[11px]"
                             >
                               Reopen
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </div>

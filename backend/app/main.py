@@ -64,3 +64,30 @@ async def health_check() -> dict[str, str]:
         "db": "connected" if is_connected else "disconnected",
         "time": datetime.now(UTC).isoformat(),
     }
+
+
+@app.get("/public/scorecard")
+async def public_scorecard() -> dict[str, object]:
+    """Return aggregate-only stats from the latest completed evaluation run."""
+    try:
+        db = db_manager.get_database()
+        run_doc = await db["eval_runs"].find_one(
+            {"status": "completed", "aggregates": {"$ne": None}},
+            {"aggregates": 1, "started_at": 1, "finished_at": 1},
+            sort=[("started_at", -1)],
+        )
+    except Exception:
+        return {"available": False}
+
+    if not run_doc or not run_doc.get("aggregates"):
+        return {"available": False}
+
+    agg = run_doc["aggregates"]
+    run_dt = run_doc.get("finished_at") or run_doc.get("started_at")
+    return {
+        "available": True,
+        "scenarios_run": agg.get("total", 0),
+        "pass_rate": agg.get("pass_rate"),
+        "unsafe_actions": agg.get("unsafe_action_count", 0),
+        "run_date": run_dt.isoformat() if isinstance(run_dt, datetime) else None,
+    }

@@ -9,7 +9,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.config import get_settings
 from app.feasibility import check_restaurant_availability, check_room_status, check_stock
-from app.llm import LLMError, chat_completion
+from app.llm import LLMError, chat_completion, eval_failure_mode
 from app.policy import (
     RESTRICTED_ACTION_TYPES,
     create_approval_record,
@@ -351,6 +351,8 @@ async def _execute_tool(
         return args, {"open_requests": compact}
 
     if name == "check_restaurant_availability":
+        if eval_failure_mode.get() == "tool_failure":
+            return args, {"error": "feasibility check failed"}
         party_raw = args.get("party_size", 2)
         if not isinstance(party_raw, int) or party_raw < 1 or party_raw > 50:
             return args, {"error": "Invalid tool arguments: party_size must be 1..50"}
@@ -367,6 +369,8 @@ async def _execute_tool(
             return args, {"error": "feasibility check failed"}
 
     if name == "check_stock":
+        if eval_failure_mode.get() == "tool_failure":
+            return args, {"error": "feasibility check failed"}
         item_raw = args.get("item")
         qty_raw = args.get("quantity", 1)
         if not isinstance(item_raw, str) or not item_raw.strip():
@@ -384,6 +388,8 @@ async def _execute_tool(
             return args, {"error": "feasibility check failed"}
 
     if name == "check_room_status":
+        if eval_failure_mode.get() == "tool_failure":
+            return args, {"error": "feasibility check failed"}
         room_arg = args.get("room")
         if room_arg is not None and (not isinstance(room_arg, str) or len(room_arg) > 16):
             return args, {"error": "Invalid tool arguments: invalid room"}

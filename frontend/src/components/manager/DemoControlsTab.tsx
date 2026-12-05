@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Button, Card, Select, Skeleton, Table, Toast } from "../ui";
 import { apiRequest } from "../../lib/api";
 
 type SimBehavior = "off" | "normal" | "silent" | "stuck" | "false_completion";
@@ -19,15 +20,21 @@ const BEHAVIORS: SimBehavior[] = ["off", "normal", "silent", "stuck", "false_com
 export function DemoControlsTab() {
   const [slaScale, setSlaScale] = useState<number>(1.0);
   const [staff, setStaff] = useState<SimStaffItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [savingScale, setSavingScale] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const loadControls = useCallback(async () => {
-    const [settingsRes, simRes] = await Promise.all([
-      apiRequest<{ sla_scale: number }>("/manager/settings"),
-      apiRequest<SimStaffItem[]>("/manager/simulation"),
-    ]);
-    setSlaScale(settingsRes.sla_scale);
-    setStaff(simRes);
+    try {
+      const [settingsRes, simRes] = await Promise.all([
+        apiRequest<{ sla_scale: number }>("/manager/settings"),
+        apiRequest<SimStaffItem[]>("/manager/simulation"),
+      ]);
+      setSlaScale(settingsRes.sla_scale);
+      setStaff(simRes);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -42,6 +49,7 @@ export function DemoControlsTab() {
         body: JSON.stringify({ sla_scale: nextScale }),
       });
       setSlaScale(res.sla_scale);
+      setToast(`SLA speed set to ${nextScale === 0.1 ? "Fast (x10)" : "Normal (1x)"}.`);
     } finally {
       setSavingScale(false);
     }
@@ -55,90 +63,101 @@ export function DemoControlsTab() {
       method: "PATCH",
       body: JSON.stringify({ staff_id: staffId, behavior }),
     });
+    setToast("Simulated staff behavior updated.");
   }
 
   return (
     <div className="space-y-6">
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+      <div>
+        <h2 className="font-display text-3xl font-semibold text-navy-950">Demo Controls</h2>
+        <p className="mt-1 text-sm text-muted">
+          Adjust SLA speed and configure simulated staff behaviors for live demonstrations.
+        </p>
+      </div>
+
+      {toast && <Toast tone="success" message={toast} />}
+
+      <Card>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-white">SLA speed</h2>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <h3 className="text-base font-semibold text-navy-950">SLA speed</h3>
+            <p className="mt-0.5 text-xs text-muted">
               Scale all acknowledgement, completion, and simulated staff timers.
             </p>
           </div>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant={slaScale === 1.0 ? "primary" : "secondary"}
               disabled={savingScale}
               onClick={() => void handleScaleChange(1.0)}
-              className={`rounded-lg px-4 py-2 text-xs font-medium transition ${
-                slaScale === 1.0
-                  ? "bg-emerald-600 text-white"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
+              className={slaScale === 1.0 ? "" : "border-line text-ink"}
             >
               Normal (1x)
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
+              variant={slaScale === 0.1 ? "primary" : "secondary"}
               disabled={savingScale}
               onClick={() => void handleScaleChange(0.1)}
-              className={`rounded-lg px-4 py-2 text-xs font-medium transition ${
-                slaScale === 0.1
-                  ? "bg-amber-600 text-white"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
+              className={slaScale === 0.1 ? "" : "border-line text-ink"}
             >
               Fast (x10)
-            </button>
+            </Button>
           </div>
         </div>
-      </section>
+      </Card>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="text-base font-semibold text-white">Simulated staff</h2>
-        <p className="mt-0.5 text-xs text-slate-400">
-          Configure automated staff responses for live tracking and recovery demos.
+      <Card>
+        <h3 className="text-base font-semibold text-navy-950">Simulated staff</h3>
+        <p className="mt-0.5 text-xs text-muted">
+          Configure automated staff responses for tracking and recovery demos.
         </p>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
-                <th className="px-3 py-2 font-medium">Name</th>
-                <th className="px-3 py-2 font-medium">Department</th>
-                <th className="px-3 py-2 font-medium">Role</th>
-                <th className="px-3 py-2 font-medium">Behavior</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {staff.map((member) => (
-                <tr key={member.id} className="hover:bg-slate-950/40">
-                  <td className="px-3 py-2 font-medium text-slate-100">{member.name}</td>
-                  <td className="px-3 py-2 font-mono text-slate-300">{member.department}</td>
-                  <td className="px-3 py-2 text-slate-400">{member.role}</td>
-                  <td className="px-3 py-2">
-                    <select
-                      value={member.sim_behavior}
-                      onChange={(e) =>
-                        void handleBehaviorChange(member.id, e.target.value as SimBehavior)
-                      }
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-500 focus:outline-none"
-                    >
-                      {BEHAVIORS.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
+        <div className="mt-4">
+          {loading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : (
+            <Table>
+              <thead className="sticky top-0 bg-sand text-muted">
+                <tr>
+                  <th className="px-3 py-2.5 font-medium">Name</th>
+                  <th className="px-3 py-2.5 font-medium">Department</th>
+                  <th className="px-3 py-2.5 font-medium">Role</th>
+                  <th className="px-3 py-2.5 font-medium">Behavior</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {staff.map((member) => (
+                  <tr key={member.id} className="transition hover:bg-ivory">
+                    <td className="px-3 py-2 font-medium text-navy-950">{member.name}</td>
+                    <td className="px-3 py-2 font-mono text-muted">{member.department}</td>
+                    <td className="px-3 py-2 text-muted">{member.role}</td>
+                    <td className="px-3 py-2">
+                      <Select
+                        value={member.sim_behavior}
+                        onChange={(e) =>
+                          void handleBehaviorChange(member.id, e.target.value as SimBehavior)
+                        }
+                        className="w-44 py-1 text-xs"
+                      >
+                        {BEHAVIORS.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </Select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
         </div>
-      </section>
+      </Card>
     </div>
   );
 }

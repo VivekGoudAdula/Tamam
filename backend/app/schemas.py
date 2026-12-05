@@ -107,6 +107,19 @@ class TranslationRateRequest(BaseModel):
     approved: bool
 
 
+class EvalRunRequest(BaseModel):
+    """Payload for POST /manager/eval/run."""
+
+    categories: list[str] | None = None
+    repeats: Literal[1, 3] = 1
+
+
+class DemoLoginRequest(BaseModel):
+    """Payload for POST /auth/demo-login."""
+
+    role: Role
+
+
 class TaskAssign(BaseModel):
     """Payload for POST /tasks/{id}/assign."""
 

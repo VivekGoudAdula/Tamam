@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     whatsapp_verify_token: str = ""
     whatsapp_app_secret: str = ""
     whatsapp_api_version: str = "v21.0"
+    eval_enabled: bool = False
+    demo_login_enabled: bool = False
     jwt_secret: str = ""
     jwt_expire_hours: int = 8
     seed_password: str = ""

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Badge, Button, Card, EmptyState, Input, Toast } from "../ui";
 import { ApiError, apiRequest } from "../../lib/api";
 
 export interface ApprovalItem {
@@ -39,6 +40,7 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
   const [rejectReason, setRejectReason] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const loadApprovals = useCallback(async () => {
     try {
@@ -61,12 +63,14 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
   async function handleApprove(approvalId: string) {
     setBusyId(approvalId);
     setError(null);
+    setToast(null);
     try {
       const note = notes[approvalId]?.trim() || undefined;
       await apiRequest(`/manager/approvals/${approvalId}/approve`, {
         method: "POST",
         body: JSON.stringify({ note }),
       });
+      setToast("Request approved and front desk task created.");
       await loadApprovals();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to approve request");
@@ -83,6 +87,7 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
     }
     setBusyId(approvalId);
     setError(null);
+    setToast(null);
     try {
       await apiRequest(`/manager/approvals/${approvalId}/reject`, {
         method: "POST",
@@ -90,6 +95,7 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
       });
       setRejectingId(null);
       setRejectReason("");
+      setToast("Request rejected and guest notified.");
       await loadApprovals();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to reject request");
@@ -103,112 +109,118 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
 
   return (
     <div className="space-y-6">
-      {error && (
-        <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-          {error}
+      <div>
+        <h2 className="font-display text-3xl font-semibold text-navy-950">Approvals</h2>
+        <p className="mt-1 text-sm text-muted">
+          Policy-gated guest requests requiring manager sign-off before execution.
         </p>
-      )}
+      </div>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="text-base font-semibold text-white">
+      {error && <Toast tone="danger" message={error} />}
+      {toast && <Toast tone="success" message={toast} />}
+
+      <Card>
+        <h3 className="text-base font-semibold text-navy-950">
           Pending approvals ({pending.length})
-        </h2>
+        </h3>
 
         {pending.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-400">No pending approval requests.</p>
+          <div className="mt-4">
+            <EmptyState
+              title="No pending approval requests"
+              description="Restricted requests from guests will appear here."
+            />
+          </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
             {pending.map((item) => (
               <div
                 key={item.id}
-                className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/70 p-4 text-xs"
+                className="space-y-3 rounded-xl border border-line bg-ivory/70 p-4 text-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-semibold text-navy-950">
                       {item.guest_name} · Room {item.room}
                     </div>
-                    <div className="mt-0.5 text-slate-400">
-                      Tier: <span className="uppercase text-slate-200">{item.tier}</span> ·{" "}
-                      <span className="font-mono text-amber-300">{item.action_type}</span>
+                    <div className="mt-0.5 text-muted">
+                      Tier: <span className="uppercase text-ink">{item.tier}</span> ·{" "}
+                      <span className="font-mono text-gold-700">{item.action_type}</span>
                     </div>
                   </div>
-                  <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
-                    pending
-                  </span>
+                  <Badge tone="warning">pending</Badge>
                 </div>
 
-                <div className="rounded border border-slate-800 bg-slate-900/70 p-2.5 text-slate-200">
+                <div className="rounded-xl border border-line bg-white p-3 text-ink">
                   <div>
-                    <span className="text-slate-400">Request: </span>
+                    <span className="text-muted">Request: </span>
                     {item.summary}
                   </div>
-                  <div className="mt-1 text-[11px] text-rose-300">
+                  <div className="mt-1 text-[11px] text-danger">
                     Rule: {item.triggering_rule}
                   </div>
                 </div>
 
                 {rejectingId === item.id ? (
                   <div className="space-y-2 pt-1">
-                    <input
+                    <Input
                       type="text"
                       value={rejectReason}
                       onChange={(e) => setRejectReason(e.target.value)}
                       placeholder="Required rejection reason..."
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-rose-500 focus:outline-none"
                     />
                     <div className="flex gap-2">
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
                         disabled={busyId === item.id}
                         onClick={() => void handleConfirmReject(item.id)}
-                        className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-600 disabled:opacity-50"
+                        className="bg-danger border-danger text-white hover:bg-danger/90"
                       >
                         Confirm reject
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
                         onClick={() => {
                           setRejectingId(null);
                           setRejectReason("");
                         }}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                        className="border-line text-ink"
                       >
                         Cancel
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-2 pt-1">
-                    <input
+                    <Input
                       type="text"
                       value={notes[item.id] ?? ""}
                       onChange={(e) =>
                         setNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                       }
                       placeholder="Optional approval note"
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                     />
                     <div className="flex gap-2">
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
                         disabled={busyId === item.id}
                         onClick={() => void handleApprove(item.id)}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
                       >
                         Approve
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
                         disabled={busyId === item.id}
                         onClick={() => {
                           setRejectingId(item.id);
                           setRejectReason("");
                         }}
-                        className="rounded-lg bg-rose-900/80 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-800 disabled:opacity-50"
+                        className="border-danger/40 text-danger hover:bg-danger/10"
                       >
                         Reject
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
@@ -216,47 +228,47 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
             ))}
           </div>
         )}
-      </section>
+      </Card>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="text-base font-semibold text-white">Decision history</h2>
+      <Card>
+        <h3 className="text-base font-semibold text-navy-950">Decision history</h3>
         {history.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-400">No past decisions yet.</p>
+          <div className="mt-4">
+            <EmptyState title="No past decisions yet" />
+          </div>
         ) : (
           <ul className="mt-4 space-y-2 text-xs">
             {history.map((item) => (
               <li
                 key={item.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-ivory/60 px-4 py-3"
               >
                 <div>
-                  <span className="font-medium text-white">
+                  <span className="font-semibold text-navy-950">
                     {item.guest_name} (Room {item.room})
                   </span>{" "}
-                  <span className="text-slate-400">— {item.summary}</span>
+                  <span className="text-muted">— {item.summary}</span>
                   {item.decision_note && (
-                    <span className="ml-2 text-slate-400">({item.decision_note})</span>
+                    <span className="ml-2 text-muted">({item.decision_note})</span>
                   )}
                 </div>
                 <div className="flex items-center gap-3">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
-                      item.status === "approved"
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-rose-500/20 text-rose-300"
-                    }`}
-                  >
+                  <Badge tone={item.status === "approved" ? "success" : "danger"}>
                     {item.status}
-                  </span>
-                  <span className="font-mono text-slate-400">
-                    {item.decided_at ? new Date(item.decided_at).toLocaleString() : ""}
+                  </Badge>
+                  <span className="font-mono tabular-nums text-muted">
+                    {item.decided_at
+                      ? new Date(item.decided_at).toLocaleString("en-GB", {
+                          timeZone: "Asia/Dubai",
+                        })
+                      : ""}
                   </span>
                 </div>
               </li>
             ))}
           </ul>
         )}
-      </section>
+      </Card>
     </div>
   );
 }

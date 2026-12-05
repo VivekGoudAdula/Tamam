@@ -1,0 +1,52 @@
+import { X } from "lucide-react";
+import type { ReactNode } from "react";
+
+interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+}
+
+/**
+ * Accessible dialog modal with dark backdrop and gold hairline frame.
+ */
+export function Modal({ open, onClose, title, subtitle, children }: ModalProps) {
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/80 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-gold-500/30 bg-navy-900 p-6 text-ivory shadow-royal-lg transition duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="modal-title" className="font-display text-2xl font-semibold text-ivory">
+              {title}
+            </h2>
+            {subtitle && <p className="mt-1 text-xs text-slate-300">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-ivory"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="mt-5">{children}</div>
+      </div>
+    </div>
+  );
+}

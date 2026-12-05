@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Button, Card, Input } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../lib/api";
 import { getHomePathForRole } from "../types/auth";
@@ -40,58 +41,61 @@ export function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <section className="w-full max-w-sm rounded-xl border border-slate-800 bg-slate-900 p-6 shadow-lg">
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Tamam</h1>
-        <p className="mt-1 text-sm text-slate-400">Sign in to continue</p>
+    <main className="flex min-h-screen flex-col items-center justify-center bg-navy-950 p-6 text-ivory">
+      <div className="mb-6 flex items-baseline gap-2.5">
+        <Link to="/" className="font-display text-3xl font-semibold tracking-tight text-ivory">
+          Tamam
+        </Link>
+        <span lang="ar" dir="rtl" className="font-arabic text-lg text-gold-300">
+          تمام
+        </span>
+      </div>
+
+      <Card tone="dark" className="w-full max-w-sm">
+        <h1 className="font-display text-2xl font-semibold text-ivory">Welcome back</h1>
+        <p className="mt-1 text-xs text-slate-300">Sign in to Al Noor Grand Dubai</p>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
-          <div>
-            <label htmlFor="email" className="block text-sm font-medium text-slate-300">
-              Email
-            </label>
-            <input
-              id="email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@tamam.hotel"
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
+          <Input
+            id="email"
+            label="Email"
+            tone="dark"
+            type="email"
+            required
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@tamam.hotel"
+          />
 
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium text-slate-300">
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
+          <Input
+            id="password"
+            label="Password"
+            tone="dark"
+            type="password"
+            required
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
 
           {error && (
-            <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+            <p className="rounded-xl border border-danger/40 bg-danger/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
-          >
+          <Button type="submit" disabled={submitting} className="w-full">
             {submitting ? "Signing in..." : "Sign in"}
-          </button>
+          </Button>
         </form>
-      </section>
+
+        <div className="mt-5 border-t border-gold-500/20 pt-4 text-center">
+          <Link to="/" className="text-xs text-gold-300 hover:underline">
+            Back to overview
+          </Link>
+        </div>
+      </Card>
     </main>
   );
 }
