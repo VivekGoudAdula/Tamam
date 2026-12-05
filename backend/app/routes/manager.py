@@ -33,7 +33,6 @@ from app.task_service import (
     record_audit_event,
     serialize_audit,
 )
-from app.whatsapp import notify_guest_whatsapp_if_linked
 
 router = APIRouter(prefix="/manager", tags=["manager"])
 
@@ -50,7 +49,7 @@ def _serialize_doc(doc: dict[str, Any], *, mask_pii: bool = True) -> dict[str, A
             serialized[key] = value.isoformat()
         elif mask_pii and key in {"email", "guest_email", "staff_email"} and isinstance(value, str):
             serialized[key] = mask_email(value)
-        elif mask_pii and key in {"phone", "whatsapp_number"} and isinstance(value, str):
+        elif mask_pii and key == "phone" and isinstance(value, str):
             serialized[key] = mask_phone(value)
         elif mask_pii and key in {"note", "message", "reply"} and isinstance(value, str):
             serialized[key] = redact_pii(value)
@@ -342,7 +341,6 @@ async def approve_request(
             "created_at": now,
         }
     )
-    await notify_guest_whatsapp_if_linked(db, doc["guest_id"], chat_text)
 
     await db["approvals"].update_one(
         {"_id": oid},
@@ -678,7 +676,6 @@ async def reject_request(
             "created_at": now,
         }
     )
-    await notify_guest_whatsapp_if_linked(db, doc["guest_id"], chat_text)
 
     await db["approvals"].update_one(
         {"_id": oid},
@@ -1080,7 +1077,6 @@ async def approve_request(
             "created_at": now,
         }
     )
-    await notify_guest_whatsapp_if_linked(db, doc["guest_id"], chat_text)
 
     await db["approvals"].update_one(
         {"_id": oid},
@@ -1416,7 +1412,6 @@ async def reject_request(
             "created_at": now,
         }
     )
-    await notify_guest_whatsapp_if_linked(db, doc["guest_id"], chat_text)
 
     await db["approvals"].update_one(
         {"_id": oid},

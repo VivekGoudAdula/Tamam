@@ -97,6 +97,49 @@ function fmtNum(value: number | null | undefined, suffix = ""): string {
   return `${value}${suffix}`;
 }
 
+function formatDrilldownTitle(metric: string, data: AnalyticsData | null): string {
+  if (metric.startsWith("staff.")) {
+    const staffId = metric.slice("staff.".length);
+    const member = data?.workload.by_staff.find((s) => s.staff_id === staffId);
+    return member ? `Staff Workload · ${member.name}` : "Staff Workload";
+  }
+  if (metric.startsWith("hour.")) {
+    const hourKey = metric.slice("hour.".length);
+    const bucket = data?.tasks_per_hour.find((h) => h.hour_key === hourKey);
+    return bucket ? `Tasks Created · ${bucket.label}` : "Hourly Tasks";
+  }
+  const KNOWN_LABELS: Record<string, string> = {
+    "requests.open_now": "Open Requests",
+    "requests.total": "Total Requests",
+    "requests.completed": "Completed Requests",
+    "response_times.assigned_to_acknowledged": "Acknowledgement Response Time",
+    "response_times.created_to_completed": "Completion Response Time",
+    "sla.breach_rate": "SLA Breaches",
+    "recovery.escalations": "Escalations",
+    "recovery.reminders": "SLA Reminders",
+    "recovery.reassignments": "Task Reassignments",
+    "recovery.recovered_without_manager": "Recovered Without Manager",
+    "recovery.reopened_pct": "Reopened Requests",
+    "recovery.verification.verified_pct": "Guest Verification",
+    "agent.tasks_created": "Agent-Created Tasks",
+    "agent.approvals_requested": "Approvals Requested",
+    "agent.emergencies": "Emergency Alerts",
+    "agent.blocked_injections": "Blocked Injections",
+  };
+  if (KNOWN_LABELS[metric]) {
+    return KNOWN_LABELS[metric];
+  }
+  return metric
+    .split(".")
+    .map((part) =>
+      part
+        .split("_")
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ""))
+        .join(" "),
+    )
+    .join(" · ");
+}
+
 function fmtDubaiTime(iso: unknown): string {
   if (typeof iso !== "string") {
     return "–";
@@ -565,7 +608,7 @@ export function OverviewTab() {
       <Modal
         open={Boolean(drilldown || loadingDrilldown)}
         onClose={() => setDrilldown(null)}
-        title={`Drilldown: ${drilldown?.metric ?? "Loading..."}`}
+        title={drilldown ? formatDrilldownTitle(drilldown.metric, data) : "Loading details..."}
         subtitle={drilldown?.definition}
       >
         <div className="max-h-[60vh] overflow-y-auto">

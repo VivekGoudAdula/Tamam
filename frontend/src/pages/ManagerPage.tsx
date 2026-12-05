@@ -32,7 +32,7 @@ import { ScorecardTab } from "../components/manager/ScorecardTab";
 import { SecurityTab } from "../components/manager/SecurityTab";
 import { TaskBoardTab } from "../components/manager/TaskBoardTab";
 import { TranslationsTab } from "../components/manager/TranslationsTab";
-import { Badge, Button, ThemeToggle } from "../components/ui";
+import { Badge, Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { apiRequest } from "../lib/api";
 
@@ -158,7 +158,7 @@ export function ManagerPage() {
   return (
     <div className="flex min-h-screen bg-ivory text-ink print:bg-white">
       <aside
-        className={`hidden shrink-0 flex-col border-r border-gold-500/20 bg-navy-950 text-ivory transition-all duration-200 md:flex print:hidden ${
+        className={`hidden shrink-0 flex-col border-r border-gold-500/20 bg-navy-950 text-ivory transition-all duration-200 md:sticky md:top-0 md:flex md:h-screen print:hidden ${
           collapsed ? "w-16" : "w-60"
         }`}
       >
@@ -253,8 +253,7 @@ export function ManagerPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <ThemeToggle className="border-line text-ink" />
+          <div className="flex items-center gap-3">
             <div className="text-right text-xs">
               <div className="font-semibold text-navy-950">{user?.name}</div>
               <div className="text-[11px] uppercase tracking-wider text-muted">{user?.role}</div>

@@ -5,13 +5,11 @@ import {
   ClipboardList,
   Globe,
   LogOut,
-  MessageSquare,
-  RefreshCw,
   Send,
   Sparkles,
   XCircle,
 } from "lucide-react";
-import { Badge, Button, Card, EmptyState, Skeleton, ThemeToggle, Toast } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Skeleton, Toast } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiRequest } from "../lib/api";
 import type { TaskItem } from "../types/tasks";
@@ -26,15 +24,8 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   tasks_created: ChatTaskChip[];
-  channel?: "web" | "whatsapp";
+  channel?: string;
   created_at: string;
-}
-
-interface WhatsAppStatus {
-  linked: boolean;
-  whatsapp_number: string | null;
-  link_code: string;
-  expires_at: string;
 }
 
 interface ChatPostResponse {
@@ -101,9 +92,6 @@ export function GuestPage() {
   const [activeTab, setActiveTab] = useState<GuestTab>("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [replyLanguage, setReplyLanguage] = useState<ReplyLanguage>("en");
-  const [waStatus, setWaStatus] = useState<WhatsAppStatus | null>(null);
-  const [showWaPanel, setShowWaPanel] = useState(false);
-  const [refreshingCode, setRefreshingCode] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -149,20 +137,10 @@ export function GuestPage() {
     }
   }, []);
 
-  const loadWhatsApp = useCallback(async () => {
-    try {
-      const data = await apiRequest<WhatsAppStatus>("/guest/whatsapp");
-      setWaStatus(data);
-    } catch {
-      // 401 handled globally by AuthProvider.
-    }
-  }, []);
-
   useEffect(() => {
     let active = true;
     void Promise.all([
       loadLanguage(),
-      loadWhatsApp(),
       loadChat(),
       loadRequests(),
     ]).finally(() => {
@@ -172,7 +150,6 @@ export function GuestPage() {
     });
 
     const timer = window.setInterval(() => {
-      void loadWhatsApp();
       void loadChat();
       void loadRequests();
     }, 5000);
@@ -181,24 +158,7 @@ export function GuestPage() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [loadLanguage, loadWhatsApp, loadChat, loadRequests]);
-
-  async function handleRefreshLinkCode() {
-    setRefreshingCode(true);
-    setChatError(null);
-    try {
-      const res = await apiRequest<{ code: string; expires_at: string }>("/guest/whatsapp/link-code", {
-        method: "POST",
-      });
-      setWaStatus((prev) =>
-        prev ? { ...prev, link_code: res.code, expires_at: res.expires_at } : prev,
-      );
-    } catch (err) {
-      setChatError(err instanceof ApiError ? err.message : "Failed to refresh WhatsApp code");
-    } finally {
-      setRefreshingCode(false);
-    }
-  }
+  }, [loadLanguage, loadChat, loadRequests]);
 
   async function handleLanguageChange(nextLanguage: ReplyLanguage) {
     setReplyLanguage(nextLanguage);
@@ -298,10 +258,6 @@ export function GuestPage() {
             </div>
 
             <div className="flex items-center gap-2">
-              <ThemeToggle
-                compact
-                className="border-gold-500/30 bg-navy-900 text-ivory hover:bg-navy-800"
-              />
               <button
                 type="button"
                 onClick={logout}
@@ -314,26 +270,8 @@ export function GuestPage() {
             </div>
           </div>
 
-          {/* Language selector + WhatsApp link */}
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setShowWaPanel((prev) => !prev)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-gold-500/35 bg-navy-900 px-3 text-xs font-medium text-ivory transition hover:bg-navy-800"
-            >
-              <MessageSquare className="h-3.5 w-3.5 text-gold-300" />
-              <span>WhatsApp</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                  waStatus?.linked
-                    ? "bg-success text-white"
-                    : "bg-navy-800 text-gold-300"
-                }`}
-              >
-                {waStatus?.linked ? "Linked" : "Link"}
-              </span>
-            </button>
-
+          {/* Language selector */}
+          <div className="mt-2.5 flex items-center justify-end gap-2">
             <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-gold-500/35 bg-navy-900 px-2.5 text-xs text-ivory">
               <Globe className="h-3.5 w-3.5 shrink-0 text-gold-300" />
               <select
@@ -350,44 +288,6 @@ export function GuestPage() {
               </select>
             </label>
           </div>
-
-          {showWaPanel && waStatus && (
-            <div className="mt-2.5 rounded-xl border border-gold-500/35 bg-navy-900 p-3 text-xs text-ivory">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="leading-relaxed">
-                  {waStatus.linked ? (
-                    <span className="text-gold-300">
-                      Linked number:{" "}
-                      <span className="font-mono font-semibold text-ivory">
-                        {waStatus.whatsapp_number}
-                      </span>
-                    </span>
-                  ) : (
-                    <span>
-                      Send{" "}
-                      <code className="rounded bg-navy-950 px-1.5 py-0.5 font-mono font-semibold text-gold-300">
-                        LINK {waStatus.link_code}
-                      </code>{" "}
-                      to the hotel&apos;s WhatsApp number (valid 15 min).
-                    </span>
-                  )}
-                </div>
-                {!waStatus.linked && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={refreshingCode}
-                    onClick={() => void handleRefreshLinkCode()}
-                    className="min-h-[44px] border-gold-500/50 text-gold-300"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${refreshingCode ? "animate-spin" : ""}`} />
-                    <span>New code</span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
 
           {/* Segmented View Switcher */}
           <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-navy-900 p-1">
@@ -531,7 +431,7 @@ export function GuestPage() {
                       </div>
 
                       <span className="mt-1 px-1 text-[11px] text-muted">
-                        {msg.channel === "whatsapp" ? "WhatsApp" : "Web"} ·{" "}
+                        Web ·{" "}
                         {new Date(msg.created_at).toLocaleTimeString([], {
                           hour: "2-digit",
                           minute: "2-digit",

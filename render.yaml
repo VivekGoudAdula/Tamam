@@ -25,16 +25,6 @@ services:
         value: openai/gpt-oss-120b
       - key: MODEL_FAST
         value: openai/gpt-oss-20b
-      - key: WHATSAPP_TOKEN
-        sync: false
-      - key: WHATSAPP_PHONE_NUMBER_ID
-        sync: false
-      - key: WHATSAPP_VERIFY_TOKEN
-        sync: false
-      - key: WHATSAPP_APP_SECRET
-        sync: false
-      - key: WHATSAPP_API_VERSION
-        value: v21.0
       - key: EVAL_ENABLED
         value: "false"
       - key: DEMO_LOGIN_ENABLED

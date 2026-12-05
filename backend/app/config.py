@@ -17,11 +17,6 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     model_orchestrator: str = "openai/gpt-oss-120b"
     model_fast: str = "openai/gpt-oss-20b"
-    whatsapp_token: str = ""
-    whatsapp_phone_number_id: str = ""
-    whatsapp_verify_token: str = ""
-    whatsapp_app_secret: str = ""
-    whatsapp_api_version: str = "v21.0"
     eval_enabled: bool = False
     demo_login_enabled: bool = False
     jwt_secret: str = ""

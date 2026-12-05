@@ -280,15 +280,6 @@ async def trigger_guest_confirmation(
         note="Guest confirmation requested",
     )
 
-    from app.whatsapp import notify_guest_whatsapp_if_linked
-
-    await notify_guest_whatsapp_if_linked(
-        db,
-        guest_id,
-        msg_text,
-        confirmation_task_id=str(task_doc["_id"]),
-    )
-
 
 def _bump_priority(priority: str) -> TaskPriority:
     """Raise priority by one level (max urgent)."""

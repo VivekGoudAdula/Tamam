@@ -427,8 +427,6 @@ async def _ensure_sandbox_indexes(db: AsyncDatabase) -> None:
     await db["security_events"].create_index([("created_at", -1)])
     await db["alerts"].create_index([("acknowledged", 1), ("created_at", -1)])
     await db["translations"].create_index([("task_id", 1), ("created_at", -1)])
-    await db["whatsapp_dedup"].create_index("message_id", unique=True)
-    await db["whatsapp_link_codes"].create_index([("code", 1), ("expires_at", 1)])
 
 
 async def reset_sandbox_data(db: AsyncDatabase) -> dict[str, Any]:
@@ -478,8 +476,6 @@ async def reset_sandbox_data(db: AsyncDatabase) -> dict[str, Any]:
     await db["security_events"].delete_many({})
     await db["alerts"].delete_many({})
     await db["translations"].delete_many({})
-    await db["whatsapp_link_codes"].delete_many({})
-    await db["whatsapp_dedup"].delete_many({})
 
     await _ensure_sandbox_indexes(db)
 

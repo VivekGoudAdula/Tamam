@@ -75,12 +75,25 @@
 }
 
 [data-theme="royal-dark"] .text-ink,
-[data-theme="royal-dark"] .text-navy-950 {
+[data-theme="royal-dark"] .text-navy-950,
+[data-theme="royal-dark"] .text-navy-900,
+[data-theme="royal-dark"] .text-navy-800 {
   color: #faf7f0 !important;
+}
+
+[data-theme="royal-dark"] .bg-gold-500,
+[data-theme="royal-dark"] .bg-gold-300 {
+  color: #070d1f !important;
 }
 
 [data-theme="royal-dark"] .text-muted {
   color: #b8c2dc !important;
+}
+
+[data-theme="royal-dark"] input::placeholder,
+[data-theme="royal-dark"] textarea::placeholder {
+  color: #94a3b8 !important;
+  opacity: 1;
 }
 
 [data-theme="royal-dark"] .text-gold-700 {

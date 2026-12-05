@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 interface ModalProps {
   open: boolean;
@@ -10,14 +11,14 @@ interface ModalProps {
 }
 
 /**
- * Accessible dialog modal with dark backdrop and gold hairline frame.
+ * Accessible dialog modal portaled to document.body so it stays centered in the viewport.
  */
 export function Modal({ open, onClose, title, subtitle, children }: ModalProps) {
   if (!open) {
     return null;
   }
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -26,7 +27,7 @@ export function Modal({ open, onClose, title, subtitle, children }: ModalProps) 
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-gold-500/30 bg-navy-900 p-6 text-ivory shadow-royal-lg transition duration-200"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-gold-500/30 bg-navy-900 p-6 text-ivory shadow-royal-lg transition duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -47,6 +48,7 @@ export function Modal({ open, onClose, title, subtitle, children }: ModalProps) 
         </div>
         <div className="mt-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

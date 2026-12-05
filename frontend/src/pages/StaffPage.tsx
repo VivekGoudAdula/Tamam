@@ -9,7 +9,7 @@ import {
   LogOut,
   ShieldAlert,
 } from "lucide-react";
-import { Badge, Card, EmptyState, Skeleton, ThemeToggle, Toast } from "../components/ui";
+import { Badge, Card, EmptyState, Skeleton, Toast } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiRequest } from "../lib/api";
 import {
@@ -164,10 +164,6 @@ export function StaffPage() {
             </div>
 
             <div className="flex items-center gap-2">
-              <ThemeToggle
-                compact
-                className="border-gold-500/30 bg-navy-900 text-ivory hover:bg-navy-800"
-              />
               <button
                 type="button"
                 onClick={logout}

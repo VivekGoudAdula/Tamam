@@ -292,13 +292,13 @@ export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
         )}
       </Card>
 
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+      <section className="flex flex-col gap-4 lg:flex-row lg:overflow-x-auto lg:pb-2">
         {STATUS_COLUMNS.map((colStatus) => {
           const columnTasks = tasks.filter((t) => t.status === colStatus);
           return (
             <div
               key={colStatus}
-              className="flex flex-col rounded-2xl border border-line bg-sand/60 p-3"
+              className="flex min-w-0 flex-col rounded-2xl border border-line bg-sand/60 p-3 lg:min-w-[260px] lg:flex-1"
             >
               <div className="mb-3 flex items-center justify-between border-b border-line pb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-navy-900">
@@ -320,14 +320,18 @@ export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
                     return (
                       <div
                         key={task.id}
-                        className={`animate-slide-in space-y-2.5 rounded-xl border border-line bg-white p-3 text-xs shadow-sm transition hover:border-gold-500/50 ${PRIORITY_STRIPE[task.priority]}`}
+                        className={`animate-slide-in min-w-0 space-y-2.5 overflow-hidden rounded-xl border border-line bg-white p-3 text-xs shadow-sm transition hover:border-gold-500/50 ${PRIORITY_STRIPE[task.priority]}`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-navy-950">{task.title}</span>
-                          <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                            {task.escalated && <Badge tone="danger">escalated</Badge>}
-                            {overdue && <Badge tone="danger">Overdue</Badge>}
+                        <div className="space-y-1.5">
+                          <div className="break-words font-semibold leading-snug text-navy-950">
+                            {task.title}
                           </div>
+                          {(task.escalated || overdue) && (
+                            <div className="flex flex-wrap gap-1">
+                              {task.escalated && <Badge tone="danger">escalated</Badge>}
+                              {overdue && <Badge tone="danger">Overdue</Badge>}
+                            </div>
+                          )}
                         </div>
 
                         {((task.reminders ?? 0) > 0 ||
@@ -363,13 +367,13 @@ export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
                         )}
 
                         <div className="space-y-1 text-[11px] text-muted">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1 font-medium text-ink">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="inline-flex min-w-0 items-center gap-1 font-medium text-ink">
                               <DepartmentIcon department={task.department} />
-                              <span>{task.department}</span>
+                              <span className="truncate">{task.department}</span>
                               {task.room ? ` · Room ${task.room}` : ""}
                             </span>
-                            <span className="uppercase">{task.priority}</span>
+                            <span className="shrink-0 uppercase">{task.priority}</span>
                           </div>
                           <div className="inline-flex items-center gap-1 font-mono tabular-nums">
                             <Clock className="h-3 w-3" />

@@ -1,7 +1,6 @@
 """Guest request and AI chat endpoints for the logged-in guest."""
 
-import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from bson import ObjectId
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.agent import run_guest_agent
 from app.db import db_manager
 from app.dependencies import require_role
-from app.safety import mask_phone, redact_pii
+from app.safety import redact_pii
 from app.schemas import (
     GuestChatRequest,
     GuestLanguageUpdate,
@@ -257,56 +256,3 @@ async def update_guest_language(
         {"$set": {"reply_language": payload.reply_language}},
     )
     return {"reply_language": payload.reply_language}
-
-
-async def _issue_link_code(db: Any, current_user: UserOut) -> dict[str, str]:
-    """Create a fresh 15-minute one-time WhatsApp link code for the guest."""
-    now = datetime.now(UTC)
-    expires_at = now + timedelta(minutes=15)
-    code = secrets.token_hex(3).upper()
-    await db["whatsapp_link_codes"].insert_one(
-        {
-            "guest_id": current_user.id,
-            "email": current_user.email,
-            "code": code,
-            "used": False,
-            "expires_at": expires_at,
-            "created_at": now,
-        }
-    )
-    return {"code": code, "expires_at": expires_at.isoformat()}
-
-
-@router.get("/whatsapp")
-async def get_whatsapp_status(current_user: GuestUser) -> dict[str, Any]:
-    """Return WhatsApp link status (masked) and an active 15-minute link code."""
-    db = db_manager.get_database()
-    user_doc = await db["users"].find_one({"_id": ObjectId(current_user.id)}, {"whatsapp_number": 1})
-    wa_number = user_doc.get("whatsapp_number") if user_doc else None
-
-    now = datetime.now(UTC)
-    active_code = await db["whatsapp_link_codes"].find_one(
-        {"guest_id": current_user.id, "used": False, "expires_at": {"$gt": now}},
-        sort=[("created_at", -1)],
-    )
-    if active_code:
-        code_info = {
-            "code": active_code["code"],
-            "expires_at": active_code["expires_at"].isoformat(),
-        }
-    else:
-        code_info = await _issue_link_code(db, current_user)
-
-    return {
-        "linked": bool(wa_number),
-        "whatsapp_number": mask_phone(wa_number) if wa_number else None,
-        "link_code": code_info["code"],
-        "expires_at": code_info["expires_at"],
-    }
-
-
-@router.post("/whatsapp/link-code")
-async def refresh_whatsapp_link_code(current_user: GuestUser) -> dict[str, str]:
-    """Generate a new 15-minute one-time WhatsApp link code."""
-    db = db_manager.get_database()
-    return await _issue_link_code(db, current_user)

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db import db_manager
 from app.recovery import recovery_worker_loop
-from app.routes import auth, guest, manager, roles, tasks, whatsapp
+from app.routes import auth, guest, manager, roles, tasks
 
 settings = get_settings()
 
@@ -52,7 +52,6 @@ app.include_router(roles.router)
 app.include_router(tasks.router)
 app.include_router(guest.router)
 app.include_router(manager.router)
-app.include_router(whatsapp.router)
 
 
 @app.get("/health")

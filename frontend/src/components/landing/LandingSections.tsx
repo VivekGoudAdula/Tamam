@@ -33,7 +33,7 @@ const STEPS = [
   {
     num: "01",
     title: "Guest asks in their language",
-    body: "Arabic, English, Hindi, or Russian over web chat or WhatsApp. Tamam always answers in the guest's chosen language.",
+    body: "Arabic, English, Hindi, or Russian over web chat. Tamam always answers in the guest's chosen language.",
   },
   {
     num: "02",
@@ -95,7 +95,7 @@ const TRUST_ITEMS = [
   {
     icon: EyeOff,
     title: "Masked personal data",
-    body: "Guest emails, phones, and WhatsApp numbers are masked by default; manager reveals are logged.",
+    body: "Guest emails and phone numbers are masked by default; manager reveals are logged.",
   },
   {
     icon: Lock,
