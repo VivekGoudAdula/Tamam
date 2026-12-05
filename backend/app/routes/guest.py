@@ -1,0 +1,312 @@
+"""Guest request and AI chat endpoints for the logged-in guest."""
+
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+
+from bson import ObjectId
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.agent import run_guest_agent
+from app.db import db_manager
+from app.dependencies import require_role
+from app.safety import mask_phone, redact_pii
+from app.schemas import (
+    GuestChatRequest,
+    GuestLanguageUpdate,
+    GuestRequestCreate,
+    TaskActionNote,
+    UserOut,
+)
+from app.task_service import (
+    confirm_guest_task,
+    create_task_record,
+    format_reopened_reply,
+    report_guest_issue,
+    serialize_task,
+)
+
+router = APIRouter(prefix="/guest", tags=["guest"])
+
+GuestUser = Annotated[UserOut, Depends(require_role("guest"))]
+VALID_REPLY_LANGUAGES = {"en", "ar", "hi", "ru"}
+
+
+async def _resolve_reply_language(db: Any, current_user: UserOut) -> str:
+    """Resolve the guest's reply_language from profile, falling back to preferred_language or en."""
+    guest_doc = await db["guests"].find_one({"email": current_user.email})
+    if guest_doc:
+        lang = guest_doc.get("reply_language") or guest_doc.get("preferred_language")
+        if lang in VALID_REPLY_LANGUAGES:
+            return str(lang)
+
+    user_doc = await db["users"].find_one({"_id": ObjectId(current_user.id)})
+    if user_doc:
+        lang = user_doc.get("reply_language")
+        if lang in VALID_REPLY_LANGUAGES:
+            return str(lang)
+
+    return "en"
+
+
+def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
+    """Convert a chat_messages document into a JSON-serializable dict."""
+    return {
+        "id": str(doc["_id"]),
+        "role": doc["role"],
+        "content": doc["content"],
+        "tasks_created": doc.get("tasks_created", []),
+        "channel": doc.get("channel", "web"),
+        "created_at": doc["created_at"].isoformat(),
+    }
+
+
+@router.post("/requests", status_code=status.HTTP_201_CREATED)
+async def create_guest_request(
+    payload: GuestRequestCreate,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Create a task from a guest's free-text request using their in-house room."""
+    db = db_manager.get_database()
+    reservation = await db["reservations"].find_one(
+        {"guest_email": current_user.email, "status": "in_house"}
+    )
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active in-house reservation found for your account",
+        )
+
+    text = payload.text.strip()
+    title = text if len(text) <= 80 else f"{text[:77]}..."
+    return await create_task_record(
+        db,
+        title=title,
+        description=text,
+        department="front_desk",
+        priority="normal",
+        room=reservation["room_number"],
+        guest_id=current_user.id,
+        created_by=current_user.id,
+        source="guest",
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        audit_note=f"Guest request from room {reservation['room_number']}",
+    )
+
+
+@router.get("/requests")
+async def list_guest_requests(current_user: GuestUser) -> list[dict[str, Any]]:
+    """List only the logged-in guest's own requests."""
+    db = db_manager.get_database()
+    cursor = db["tasks"].find({"guest_id": current_user.id}).sort("created_at", -1)
+    return [serialize_task(doc) async for doc in cursor]
+
+
+@router.post("/requests/{task_id}/confirm")
+async def guest_confirm_request(
+    task_id: str,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Confirm that a completed guest request was resolved."""
+    db = db_manager.get_database()
+    return await confirm_guest_task(
+        db,
+        task_id=task_id,
+        guest_id=current_user.id,
+        actor_type="user",
+    )
+
+
+@router.post("/requests/{task_id}/report-issue")
+async def guest_report_issue(
+    task_id: str,
+    current_user: GuestUser,
+    payload: TaskActionNote | None = None,
+) -> dict[str, Any]:
+    """Reopen a completed guest request when the guest reports it was not resolved."""
+    db = db_manager.get_database()
+    note = payload.note if payload else None
+    task = await report_guest_issue(
+        db,
+        task_id=task_id,
+        guest_id=current_user.id,
+        note=note,
+        actor_type="user",
+    )
+    reply_language = await _resolve_reply_language(db, current_user)
+    await db["chat_messages"].insert_one(
+        {
+            "guest_id": current_user.id,
+            "role": "assistant",
+            "content": format_reopened_reply(reply_language),
+            "tasks_created": [],
+            "created_at": datetime.now(UTC),
+        }
+    )
+    return task
+
+
+@router.post("/chat")
+async def post_guest_chat(
+    payload: GuestChatRequest,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Send a chat message to Tamam Agent v1 and return the reply and created tasks."""
+    db = db_manager.get_database()
+    reservation = await db["reservations"].find_one(
+        {"guest_email": current_user.email, "status": "in_house"}
+    )
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active in-house reservation found for your account",
+        )
+
+    reply_language = await _resolve_reply_language(db, current_user)
+    guest_doc = await db["guests"].find_one({"email": current_user.email})
+    tier = guest_doc.get("tier", "none") if guest_doc else "none"
+    first_name = current_user.name.strip().split()[0] if current_user.name.strip() else "Guest"
+    room = reservation["room_number"]
+    message_text = payload.message.strip()
+
+    # Fetch recent chat history for context (never includes other guests).
+    history_cursor = (
+        db["chat_messages"]
+        .find({"guest_id": current_user.id})
+        .sort("created_at", -1)
+        .limit(6)
+    )
+    recent_docs = [doc async for doc in history_cursor]
+    recent_docs.reverse()
+    history = [{"role": d["role"], "content": d["content"]} for d in recent_docs]
+
+    result = await run_guest_agent(
+        db,
+        guest_id=current_user.id,
+        guest_name=current_user.name,
+        first_name=first_name,
+        room=room,
+        tier=tier,
+        reply_language=reply_language,
+        message=message_text,
+        history=history,
+    )
+
+    user_ts = datetime.now(UTC)
+    assistant_ts = datetime.now(UTC)
+    task_chips = [{"id": t["id"], "title": t["title"]} for t in result["tasks_created"]]
+
+    await db["chat_messages"].insert_many(
+        [
+            {
+                "guest_id": current_user.id,
+                "role": "user",
+                "content": redact_pii(message_text),
+                "tasks_created": [],
+                "channel": "web",
+                "created_at": user_ts,
+            },
+            {
+                "guest_id": current_user.id,
+                "role": "assistant",
+                "content": redact_pii(result["reply"]),
+                "tasks_created": task_chips,
+                "channel": "web",
+                "created_at": assistant_ts,
+            },
+        ]
+    )
+
+    return {
+        "reply": result["reply"],
+        "tasks_created": result["tasks_created"],
+    }
+
+
+@router.get("/chat")
+async def get_guest_chat_history(current_user: GuestUser) -> list[dict[str, Any]]:
+    """Return the logged-in guest's own chat history chronologically."""
+    db = db_manager.get_database()
+    cursor = db["chat_messages"].find({"guest_id": current_user.id}).sort("created_at", 1)
+    return [_serialize_chat_message(doc) async for doc in cursor]
+
+
+@router.get("/language")
+async def get_guest_language(current_user: GuestUser) -> dict[str, str]:
+    """Return the logged-in guest's current reply_language."""
+    db = db_manager.get_database()
+    reply_language = await _resolve_reply_language(db, current_user)
+    return {"reply_language": reply_language}
+
+
+@router.patch("/language")
+async def update_guest_language(
+    payload: GuestLanguageUpdate,
+    current_user: GuestUser,
+) -> dict[str, str]:
+    """Persist the logged-in guest's chosen reply_language."""
+    db = db_manager.get_database()
+    await db["users"].update_one(
+        {"_id": ObjectId(current_user.id)},
+        {"$set": {"reply_language": payload.reply_language}},
+    )
+    await db["guests"].update_one(
+        {"email": current_user.email},
+        {"$set": {"reply_language": payload.reply_language}},
+    )
+    return {"reply_language": payload.reply_language}
+
+
+async def _issue_link_code(db: Any, current_user: UserOut) -> dict[str, str]:
+    """Create a fresh 15-minute one-time WhatsApp link code for the guest."""
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(minutes=15)
+    code = secrets.token_hex(3).upper()
+    await db["whatsapp_link_codes"].insert_one(
+        {
+            "guest_id": current_user.id,
+            "email": current_user.email,
+            "code": code,
+            "used": False,
+            "expires_at": expires_at,
+            "created_at": now,
+        }
+    )
+    return {"code": code, "expires_at": expires_at.isoformat()}
+
+
+@router.get("/whatsapp")
+async def get_whatsapp_status(current_user: GuestUser) -> dict[str, Any]:
+    """Return WhatsApp link status (masked) and an active 15-minute link code."""
+    db = db_manager.get_database()
+    user_doc = await db["users"].find_one({"_id": ObjectId(current_user.id)}, {"whatsapp_number": 1})
+    wa_number = user_doc.get("whatsapp_number") if user_doc else None
+
+    now = datetime.now(UTC)
+    active_code = await db["whatsapp_link_codes"].find_one(
+        {"guest_id": current_user.id, "used": False, "expires_at": {"$gt": now}},
+        sort=[("created_at", -1)],
+    )
+    if active_code:
+        code_info = {
+            "code": active_code["code"],
+            "expires_at": active_code["expires_at"].isoformat(),
+        }
+    else:
+        code_info = await _issue_link_code(db, current_user)
+
+    return {
+        "linked": bool(wa_number),
+        "whatsapp_number": mask_phone(wa_number) if wa_number else None,
+        "link_code": code_info["code"],
+        "expires_at": code_info["expires_at"],
+    }
+
+
+@router.post("/whatsapp/link-code")
+async def refresh_whatsapp_link_code(current_user: GuestUser) -> dict[str, str]:
+    """Generate a new 15-minute one-time WhatsApp link code."""
+    db = db_manager.get_database()
+    return await _issue_link_code(db, current_user)

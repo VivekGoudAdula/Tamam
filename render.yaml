@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: tamam-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: MONGODB_URI
+        sync: false
+      - key: DB_NAME
+        value: marhaba_ops
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: SEED_PASSWORD
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: MODEL_ORCHESTRATOR
+        value: openai/gpt-oss-120b
+      - key: MODEL_FAST
+        value: openai/gpt-oss-20b
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_API_VERSION
+        value: v21.0
