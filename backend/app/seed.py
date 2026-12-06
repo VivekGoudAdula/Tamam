@@ -8,12 +8,6 @@ from app.security import hash_password
 
 SEED_USERS = [
     {
-        "name": "Layla Al Mansoori",
-        "email": "guest@tamam.hotel",
-        "role": "guest",
-        "department": None,
-    },
-    {
         "name": "Tariq Hassan",
         "email": "housekeeping@tamam.hotel",
         "role": "staff",
@@ -51,6 +45,7 @@ async def seed_users() -> None:
         db = manager.get_database()
         users = db["users"]
         await users.create_index("email", unique=True)
+        await users.delete_many({"role": "guest", "email": "guest@tamam.hotel"})
 
         password_hash = hash_password(settings.seed_password)
         for user in SEED_USERS:

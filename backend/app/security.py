@@ -1,5 +1,7 @@
-"""Password hashing and JWT token helpers."""
+"""Password hashing, JWT token, and stay-access token helpers."""
 
+import hashlib
+import hmac
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -36,6 +38,69 @@ def create_access_token(user_id: str, role: str) -> str:
         "exp": now + timedelta(hours=settings.jwt_expire_hours),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+
+
+def create_stay_access_token(
+    reservation_id: str,
+    stay_nonce: str,
+    stay_expires_at: datetime,
+) -> str:
+    """Create a signed JWT bound to a single reservation, expiring at check-out + 2h."""
+    settings = get_settings()
+    if not settings.jwt_secret:
+        raise RuntimeError("JWT_SECRET is not configured.")
+
+    now = datetime.now(UTC)
+    session_cap = now + timedelta(hours=settings.jwt_expire_hours)
+    exp = min(session_cap, stay_expires_at)
+    payload: dict[str, Any] = {
+        "sub": reservation_id,
+        "stay_id": reservation_id,
+        "stay_nonce": stay_nonce,
+        "role": "guest",
+        "iat": now,
+        "exp": exp,
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
+
+
+def create_stay_qr_token(reservation_id: str, stay_nonce: str) -> str:
+    """Create a compact HMAC-signed token for /s/<token> QR links."""
+    settings = get_settings()
+    if not settings.jwt_secret:
+        raise RuntimeError("JWT_SECRET is not configured.")
+
+    body = f"{reservation_id}.{stay_nonce}"
+    sig = hmac.new(
+        settings.jwt_secret.encode("utf-8"),
+        body.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:24]
+    return f"{body}.{sig}"
+
+
+def verify_stay_qr_token(token: str) -> tuple[str, str] | None:
+    """Verify a compact /s/<token> QR token and return (reservation_id, stay_nonce)."""
+    settings = get_settings()
+    if not settings.jwt_secret:
+        return None
+
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        return None
+    reservation_id, stay_nonce, provided_sig = parts
+    if not reservation_id or not stay_nonce or not provided_sig:
+        return None
+
+    body = f"{reservation_id}.{stay_nonce}"
+    expected_sig = hmac.new(
+        settings.jwt_secret.encode("utf-8"),
+        body.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:24]
+    if not hmac.compare_digest(expected_sig, provided_sig):
+        return None
+    return reservation_id, stay_nonce
 
 
 def decode_access_token(token: str) -> dict[str, Any]:

@@ -10,6 +10,8 @@ from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.db import db_manager
+from app.notifications import notify_staff
+from app.staff_service import pick_available_staff, pick_ranked_staff_v2
 from app.task_service import (
     PRIORITY_ACK_MINUTES,
     PRIORITY_COMPLETE_MINUTES,
@@ -66,36 +68,15 @@ async def _pick_on_shift_staff(
     exclude_ids: set[str],
     preferred_language: str | None = None,
 ) -> dict[str, Any] | None:
-    """Pick the on-shift staff member in department with fewest open tasks (preferring language)."""
-    today_iso = now.date().isoformat()
-    shift_name = _current_utc_shift(now)
-
-    shift_cursor = db["shifts"].find(
-        {"date": today_iso, "shift": shift_name, "department": department}
+    """Pick the best active, available on-shift staff member in department."""
+    return await pick_available_staff(
+        db,
+        department,
+        now,
+        exclude_ids=exclude_ids,
+        preferred_language=preferred_language,
+        allow_busy_fallback=True,
     )
-    on_shift_emails = [doc["staff_email"] async for doc in shift_cursor]
-    if not on_shift_emails:
-        return None
-
-    staff_cursor = db["staff"].find({"email": {"$in": on_shift_emails}, "department": department})
-    candidates = [doc async for doc in staff_cursor if str(doc["_id"]) not in exclude_ids]
-    if not candidates:
-        return None
-
-    counts: dict[str, int] = {}
-    for member in candidates:
-        sid = str(member["_id"])
-        counts[sid] = await db["tasks"].count_documents(
-            {"assigned_to": sid, "status": {"$in": ["open", "assigned", "acknowledged"]}}
-        )
-
-    def sort_key(member: dict[str, Any]) -> tuple[int, int, str]:
-        sid = str(member["_id"])
-        lang_match = 0 if preferred_language and preferred_language in member.get("languages", []) else 1
-        return (lang_match, counts[sid], member["name"])
-
-    candidates.sort(key=sort_key)
-    return candidates[0]
 
 
 async def _escalate_task(
@@ -139,34 +120,125 @@ async def _escalate_task(
         status_after=task_doc["status"],
         note=reason,
     )
+    if task_doc.get("assigned_to"):
+        await notify_staff(
+            db,
+            str(task_doc["assigned_to"]),
+            kind="escalation",
+            title=f"Escalated · Room {task_doc.get('room') or '—'}",
+            body=f"{task_doc.get('title', 'Task')}: {reason}",
+            task_id=task_id,
+        )
+
+
+def _format_ranking_note(staff_name: str, meta: dict[str, Any]) -> str:
+    """Format ranking inputs into an audit-log explanation string."""
+    idle = f"{meta['idle_minutes']}m" if meta.get("idle_minutes") is not None else "never_assigned"
+    return (
+        f"Auto-assigned to {staff_name} ("
+        f"availability={meta['availability']}, "
+        f"active_tasks={meta['active_tasks']}/{meta['capacity']}, "
+        f"idle={idle}, "
+        f"priority={meta['priority']})"
+    )
+
+
+async def _notify_supervisor_urgent_busy(
+    db: AsyncDatabase,
+    task_doc: dict[str, Any],
+    assignee_name: str,
+    now: datetime,
+) -> None:
+    """Create a supervisor/manager alert and audit event when urgent task goes to busy staff."""
+    supervisor = await db["staff"].find_one(
+        {
+            "department": task_doc["department"],
+            "role": "supervisor",
+            "active": {"$ne": False},
+        }
+    )
+    target_label = supervisor["name"] if supervisor else "Duty Manager"
+    summary = (
+        f"Urgent {task_doc['department']} task '{task_doc['title']}' assigned to busy staff "
+        f"{assignee_name} (notified {target_label})."
+    )
+    await db["alerts"].insert_one(
+        {
+            "type": "urgent_at_capacity",
+            "task_id": str(task_doc["_id"]),
+            "room": task_doc.get("room") or "—",
+            "guest_name": target_label,
+            "summary": summary,
+            "acknowledged": False,
+            "created_at": now,
+        }
+    )
+    await record_audit_event(
+        db,
+        actor_id="tamam-recovery",
+        actor_role="agent",
+        actor_type="agent",
+        action="task.supervisor_notified",
+        task_id=str(task_doc["_id"]),
+        status_before="assigned",
+        status_after="assigned",
+        note=summary,
+    )
 
 
 async def _process_open_tasks(db: AsyncDatabase, now: datetime, sla_scale: float) -> None:
-    """Rule 1: Auto-assign unassigned open tasks to on-shift staff (or escalate if none)."""
-    cursor = db["tasks"].find({"status": "open", "assigned_to": None, "escalated": {"$ne": True}})
+    """Rule 1 (v2): Assign available staff ranked by load & idle; queue if none; escalate past SLA."""
+    cursor = db["tasks"].find(
+        {"status": {"$in": ["open", "queued"]}, "assigned_to": None, "escalated": {"$ne": True}}
+    )
     async for task_doc in cursor:
+        task_id = str(task_doc["_id"])
         pref_lang = await _get_guest_language(db, task_doc.get("guest_id"))
-        candidate = await _pick_on_shift_staff(
+        picked = await pick_ranked_staff_v2(
             db,
             task_doc["department"],
             now,
+            priority=task_doc.get("priority", "normal"),
             exclude_ids=set(),
             preferred_language=pref_lang,
         )
-        if candidate is None:
-            await _escalate_task(
-                db,
-                task_doc,
-                now,
-                f"No on-shift staff available in {task_doc['department']}",
-            )
+        if picked is None:
+            if task_doc["status"] == "open":
+                queued_doc = await db["tasks"].find_one_and_update(
+                    {"_id": task_doc["_id"], "status": "open", "assigned_to": None},
+                    {"$set": {"status": "queued"}},
+                    return_document=ReturnDocument.AFTER,
+                )
+                if queued_doc is not None:
+                    await record_audit_event(
+                        db,
+                        actor_id="tamam-recovery",
+                        actor_role="agent",
+                        actor_type="agent",
+                        action="task.queued",
+                        task_id=task_id,
+                        status_before="open",
+                        status_after="queued",
+                        note=f"Queued: no available staff in {task_doc['department']} (off-shift or at capacity)",
+                    )
+            else:
+                ack_due = _ensure_utc(task_doc.get("ack_due_at"))
+                if ack_due is not None and now >= ack_due:
+                    await _escalate_task(
+                        db,
+                        task_doc,
+                        now,
+                        f"Queued past SLA without available staff in {task_doc['department']}",
+                    )
             continue
 
+        candidate, meta = picked
         staff_id = str(candidate["_id"])
         ack_due = compute_ack_due_at(now, task_doc["priority"], sla_scale)
         instruction = await translate_task_instruction(db, task_doc, candidate)
+        prev_status = task_doc["status"]
         updated = await db["tasks"].find_one_and_update(
-            {"_id": task_doc["_id"], "status": "open", "assigned_to": None},
+            {"_id": task_doc["_id"], "status": prev_status, "assigned_to": None},
             {
                 "$set": {
                     "status": "assigned",
@@ -194,10 +266,20 @@ async def _process_open_tasks(db: AsyncDatabase, now: datetime, sla_scale: float
                 actor_role="agent",
                 actor_type="agent",
                 action="task.assigned",
-                task_id=str(task_doc["_id"]),
-                status_before="open",
+                task_id=task_id,
+                status_before=prev_status,
                 status_after="assigned",
-                note=f"Auto-assigned to {candidate['name']} (on shift, fewest open tasks)",
+                note=_format_ranking_note(candidate["name"], meta),
+            )
+            if meta.get("assigned_while_busy"):
+                await _notify_supervisor_urgent_busy(db, updated, candidate["name"], now)
+            await notify_staff(
+                db,
+                staff_id,
+                kind="new_task",
+                title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
+                body=task_doc.get("title", "New task assigned"),
+                task_id=task_id,
             )
 
 
@@ -231,6 +313,14 @@ async def _process_assigned_tasks(db: AsyncDatabase, now: datetime, sla_scale: f
                     status_after="assigned",
                     note=f"Ack deadline reached; reminder #1 sent to {task_doc.get('assigned_to_name')}",
                 )
+                await notify_staff(
+                    db,
+                    task_doc.get("assigned_to"),
+                    kind="reminder",
+                    title=f"Reminder · Room {task_doc.get('room') or '—'}",
+                    body=f"Please acknowledge: {task_doc.get('title', 'Task')}",
+                    task_id=task_id,
+                )
             continue
 
         if task_doc.get("ack_reminded") and now >= reassign_at:
@@ -253,21 +343,24 @@ async def _process_assigned_tasks(db: AsyncDatabase, now: datetime, sla_scale: f
                 past_ids.add(task_doc["assigned_to"])
 
             pref_lang = await _get_guest_language(db, task_doc.get("guest_id"))
-            next_staff = await _pick_on_shift_staff(
+            picked = await pick_ranked_staff_v2(
                 db,
                 task_doc["department"],
                 now,
+                priority=task_doc.get("priority", "normal"),
                 exclude_ids=past_ids,
                 preferred_language=pref_lang,
             )
-            if next_staff is None:
+            if picked is None:
                 await _escalate_task(
                     db,
                     task_doc,
                     now,
-                    "No remaining on-shift staff available to reassign",
+                    "No remaining available staff to reassign",
                 )
                 continue
+
+            next_staff, meta = picked
 
             next_id = str(next_staff["_id"])
             next_due = compute_ack_due_at(now, task_doc["priority"], sla_scale)
@@ -310,8 +403,17 @@ async def _process_assigned_tasks(db: AsyncDatabase, now: datetime, sla_scale: f
                     status_after="assigned",
                     note=(
                         f"Reassigned from {task_doc.get('assigned_to_name')} to {next_staff['name']} "
-                        "(ack SLA + 50% exceeded)"
+                        f"(ack SLA + 50% exceeded; availability={meta['availability']}, "
+                        f"active_tasks={meta['active_tasks']}/{meta['capacity']})"
                     ),
+                )
+                await notify_staff(
+                    db,
+                    next_id,
+                    kind="new_task",
+                    title=f"Reassigned · Room {task_doc.get('room') or '—'}",
+                    body=task_doc.get("title", "Task reassigned to you"),
+                    task_id=task_id,
                 )
 
 
@@ -330,7 +432,7 @@ async def _process_acknowledged_tasks(db: AsyncDatabase, now: datetime, sla_scal
         if not task_doc.get("complete_reminded") and now >= complete_due:
             updated = await db["tasks"].find_one_and_update(
                 {"_id": task_doc["_id"], "status": "acknowledged", "complete_reminded": {"$ne": True}},
-                {"$set": {"complete_reminded": True}, "$inc": {"reminders": 1}},
+                {"$set": {"complete_reminded": True, "sla_flagged": True}, "$inc": {"reminders": 1}},
                 return_document=ReturnDocument.AFTER,
             )
             if updated is not None:
@@ -343,7 +445,15 @@ async def _process_acknowledged_tasks(db: AsyncDatabase, now: datetime, sla_scal
                     task_id=task_id,
                     status_before="acknowledged",
                     status_after="acknowledged",
-                    note=f"Completion deadline reached; reminder sent to {task_doc.get('assigned_to_name')}",
+                    note=f"Completion deadline reached; reminder sent to {task_doc.get('assigned_to_name')} (SLA flagged)",
+                )
+                await notify_staff(
+                    db,
+                    task_doc.get("assigned_to"),
+                    kind="reminder",
+                    title=f"Completion SLA overdue · Room {task_doc.get('room') or '—'}",
+                    body=f"Please complete or update: {task_doc.get('title', 'Task')}",
+                    task_id=task_id,
                 )
             continue
 

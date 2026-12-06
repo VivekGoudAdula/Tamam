@@ -1,6 +1,6 @@
 export type Department = "front_desk" | "housekeeping" | "engineering" | "fnb" | "security";
 export type TaskPriority = "low" | "normal" | "high" | "urgent";
-export type TaskStatus = "open" | "assigned" | "acknowledged" | "completed" | "cancelled";
+export type TaskStatus = "open" | "queued" | "assigned" | "acknowledged" | "completed" | "cancelled";
 
 export interface TaskItem {
   id: string;
@@ -31,6 +31,7 @@ export interface TaskItem {
   reminders?: number;
   reassign_count?: number;
   escalated?: boolean;
+  sla_flagged?: boolean;
   assignee_history?: { staff_id: string; staff_name: string; assigned_at: string }[];
   verification?: "none" | "pending" | "confirmed" | "unconfirmed" | "reopened";
   reopen_count?: number;
@@ -76,7 +77,7 @@ export interface AuditEventItem {
 }
 
 export function isTaskOverdue(task: TaskItem): boolean {
-  if (task.status !== "open" && task.status !== "assigned") {
+  if (task.status !== "open" && task.status !== "queued" && task.status !== "assigned") {
     return false;
   }
   return Date.now() > new Date(task.ack_due_at).getTime();

@@ -77,6 +77,9 @@ interface AnalyticsData {
       open_tasks: number;
       completed_in_range: number;
       median_ack_min: number | null;
+      median_complete_min?: number | null;
+      reminders_needed?: number;
+      guest_reported_issues?: number;
       on_shift_now: boolean;
     }[];
   };
@@ -557,6 +560,9 @@ export function OverviewTab() {
                   <th className="px-3 py-2.5 font-medium">Shift</th>
                   <th className="px-3 py-2.5 font-medium">Load (open / done)</th>
                   <th className="px-3 py-2.5 font-medium">Median ack</th>
+                  <th className="px-3 py-2.5 font-medium">Median complete</th>
+                  <th className="px-3 py-2.5 font-medium">Reminders</th>
+                  <th className="px-3 py-2.5 font-medium">Guest issues</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -593,6 +599,19 @@ export function OverviewTab() {
                       </td>
                       <td className="px-3 py-2 font-mono tabular-nums text-ink">
                         {fmtNum(row.median_ack_min, "m")}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-ink">
+                        {fmtNum(row.median_complete_min, "m")}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-ink">
+                        {row.reminders_needed ?? 0}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums text-ink">
+                        {(row.guest_reported_issues ?? 0) > 0 ? (
+                          <Badge tone="danger">{row.guest_reported_issues}</Badge>
+                        ) : (
+                          0
+                        )}
                       </td>
                     </tr>
                   );

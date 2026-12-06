@@ -6,6 +6,10 @@ export interface User {
   email: string;
   role: Role;
   department: string | null;
+  room?: string | null;
+  booking_code?: string | null;
+  stay_status?: string | null;
+  must_change_password?: boolean;
 }
 
 export interface LoginResponse {
@@ -13,6 +17,7 @@ export interface LoginResponse {
   token_type: string;
   name: string;
   role: Role;
+  must_change_password?: boolean;
 }
 
 export function getHomePathForRole(role: Role): string {

@@ -3,10 +3,12 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { GuestPage } from "./pages/GuestPage";
+import { InvitePage } from "./pages/InvitePage";
 import { LandingPage } from "./pages/LandingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ManagerPage } from "./pages/ManagerPage";
 import { StaffPage } from "./pages/StaffPage";
+import { StayLinkPage } from "./pages/StayLinkPage";
 
 /**
  * Root application router for Tamam.
@@ -19,6 +21,8 @@ export function App() {
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/s/:token" element={<StayLinkPage />} />
+            <Route path="/invite/:token" element={<InvitePage />} />
             <Route
               path="/guest"
               element={

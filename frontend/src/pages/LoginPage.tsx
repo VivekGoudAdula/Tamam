@@ -5,13 +5,18 @@ import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../lib/api";
 import { getHomePathForRole } from "../types/auth";
 
+type LoginMode = "stay" | "staff";
+
 /**
- * Login page for Tamam users (guest, staff, manager).
+ * Login page supporting passwordless Guest Stay access and Staff/Manager login.
  */
 export function LoginPage() {
-  const { user, loading, login } = useAuth();
+  const { user, loading, login, stayLogin } = useAuth();
   const navigate = useNavigate();
 
+  const [mode, setMode] = useState<LoginMode>("stay");
+  const [bookingCode, setBookingCode] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +26,29 @@ export function LoginPage() {
     return <Navigate to={getHomePathForRole(user.role)} replace />;
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleStaySubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const loggedInUser = await stayLogin({
+        bookingCode: bookingCode.trim(),
+        lastName: lastName.trim(),
+      });
+      navigate(getHomePathForRole(loggedInUser.role), { replace: true });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Unable to reach the server");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleStaffSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
     setSubmitting(true);
@@ -52,43 +79,121 @@ export function LoginPage() {
       </div>
 
       <Card tone="dark" className="w-full max-w-sm">
-        <h1 className="font-display text-2xl font-semibold text-ivory">Welcome back</h1>
-        <p className="mt-1 text-xs text-slate-300">Sign in to Al Noor Grand Dubai</p>
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-navy-950/70 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("stay");
+              setError(null);
+            }}
+            className={`min-h-[40px] rounded-lg text-xs font-semibold transition ${
+              mode === "stay" ? "bg-gold-500 text-navy-950" : "text-slate-300 hover:text-ivory"
+            }`}
+          >
+            Guest Stay
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("staff");
+              setError(null);
+            }}
+            className={`min-h-[40px] rounded-lg text-xs font-semibold transition ${
+              mode === "staff" ? "bg-gold-500 text-navy-950" : "text-slate-300 hover:text-ivory"
+            }`}
+          >
+            Staff &amp; Manager
+          </button>
+        </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4">
-          <Input
-            id="email"
-            label="Email"
-            tone="dark"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@tamam.hotel"
-          />
-
-          <Input
-            id="password"
-            label="Password"
-            tone="dark"
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-
-          {error && (
-            <p className="rounded-xl border border-danger/40 bg-danger/15 px-3 py-2 text-xs text-rose-200">
-              {error}
+        {mode === "stay" ? (
+          <>
+            <h1 className="mt-5 font-display text-2xl font-semibold text-ivory">
+              Access your stay
+            </h1>
+            <p className="mt-1 text-xs text-slate-300">
+              Enter your booking code and last name, or scan the QR code in your room.
             </p>
-          )}
 
-          <Button type="submit" disabled={submitting} className="w-full">
-            {submitting ? "Signing in..." : "Sign in"}
-          </Button>
-        </form>
+            <form onSubmit={(e) => void handleStaySubmit(e)} className="mt-6 space-y-4">
+              <Input
+                id="booking_code"
+                label="Booking code"
+                tone="dark"
+                type="text"
+                required
+                autoComplete="off"
+                value={bookingCode}
+                onChange={(e) => setBookingCode(e.target.value)}
+                placeholder="TM-1001"
+              />
+
+              <Input
+                id="last_name"
+                label="Last name"
+                tone="dark"
+                type="text"
+                required
+                autoComplete="family-name"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                placeholder="Al Mansoori"
+              />
+
+              {error && (
+                <p className="rounded-xl border border-danger/40 bg-danger/15 px-3 py-2 text-xs text-rose-200">
+                  {error}
+                </p>
+              )}
+
+              <Button type="submit" disabled={submitting} className="w-full">
+                {submitting ? "Verifying stay..." : "Open concierge"}
+              </Button>
+            </form>
+          </>
+        ) : (
+          <>
+            <h1 className="mt-5 font-display text-2xl font-semibold text-ivory">Team sign in</h1>
+            <p className="mt-1 text-xs text-slate-300">
+              Staff and manager portal for Al Noor Grand Dubai
+            </p>
+
+            <form onSubmit={(e) => void handleStaffSubmit(e)} className="mt-6 space-y-4">
+              <Input
+                id="email"
+                label="Email"
+                tone="dark"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@tamam.hotel"
+              />
+
+              <Input
+                id="password"
+                label="Password"
+                tone="dark"
+                type="password"
+                required
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+
+              {error && (
+                <p className="rounded-xl border border-danger/40 bg-danger/15 px-3 py-2 text-xs text-rose-200">
+                  {error}
+                </p>
+              )}
+
+              <Button type="submit" disabled={submitting} className="w-full">
+                {submitting ? "Signing in..." : "Sign in"}
+              </Button>
+            </form>
+          </>
+        )}
 
         <div className="mt-5 border-t border-gold-500/20 pt-4 text-center">
           <Link to="/" className="text-xs text-gold-300 hover:underline">

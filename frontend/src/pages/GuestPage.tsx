@@ -102,8 +102,8 @@ export function GuestPage() {
 
   const isRtl = replyLanguage === "ar";
   const roomNumber = useMemo(
-    () => requests.find((item) => item.room)?.room ?? null,
-    [requests],
+    () => user?.room ?? requests.find((item) => item.room)?.room ?? null,
+    [user?.room, requests],
   );
   const pendingConfirmations = useMemo(
     () => requests.filter((item) => item.verification === "pending").length,

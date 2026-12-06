@@ -8,7 +8,7 @@ Role = Literal["guest", "staff", "manager"]
 Department = Literal["front_desk", "housekeeping", "engineering", "fnb", "security"]
 ReplyLanguage = Literal["en", "ar", "hi", "ru"]
 TaskPriority = Literal["low", "normal", "high", "urgent"]
-TaskStatus = Literal["open", "assigned", "acknowledged", "completed", "cancelled"]
+TaskStatus = Literal["open", "queued", "assigned", "acknowledged", "completed", "cancelled"]
 TaskSource = Literal["manual", "guest", "agent", "approval"]
 ActorType = Literal["user", "system", "agent", "simulated_staff"]
 SimBehavior = Literal["off", "normal", "silent", "stuck", "false_completion"]
@@ -28,6 +28,7 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     name: str
     role: Role
+    must_change_password: bool = False
 
 
 class UserOut(BaseModel):
@@ -38,6 +39,10 @@ class UserOut(BaseModel):
     email: EmailStr
     role: Role
     department: Department | None = None
+    room: str | None = None
+    booking_code: str | None = None
+    stay_status: str | None = None
+    must_change_password: bool = False
 
 
 class TaskCreate(BaseModel):
@@ -118,6 +123,66 @@ class DemoLoginRequest(BaseModel):
     """Payload for POST /auth/demo-login."""
 
     role: Role
+
+
+class StayLoginRequest(BaseModel):
+    """Payload for POST /auth/stay-login (booking code + last name, or QR token)."""
+
+    booking_code: str | None = Field(default=None, max_length=32)
+    last_name: str | None = Field(default=None, max_length=80)
+    token: str | None = Field(default=None, max_length=256)
+
+
+class ChangePasswordRequest(BaseModel):
+    """Payload for POST /auth/change-password."""
+
+    current_password: str | None = Field(default=None, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class AcceptInviteRequest(BaseModel):
+    """Payload for POST /auth/accept-invite."""
+
+    token: str = Field(min_length=8, max_length=256)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class StaffCreateRequest(BaseModel):
+    """Payload for POST /manager/team."""
+
+    name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    phone: str | None = Field(default=None, max_length=32)
+    department: Department
+    languages: list[str] = Field(min_length=1, max_length=6)
+    role: Literal["staff", "supervisor"] = "staff"
+    access_mode: Literal["temp_password", "invite_link"] = "temp_password"
+    temp_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class StaffUpdateRequest(BaseModel):
+    """Payload for PATCH /manager/team/{staff_id}."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    phone: str | None = Field(default=None, max_length=32)
+    department: Department | None = None
+    languages: list[str] | None = Field(default=None, min_length=1, max_length=6)
+    role: Literal["staff", "supervisor"] | None = None
+    weekly_shifts: dict[str, list[str]] | None = None
+    add_one_off_shift: dict[str, str] | None = None
+    remove_one_off_shift: dict[str, str] | None = None
+
+
+class DepartmentCapacitiesRequest(BaseModel):
+    """Payload for PATCH /manager/team/capacities."""
+
+    capacities: dict[Department, int]
+
+
+class StaffAvailabilityActionRequest(BaseModel):
+    """Payload for POST /staff/availability."""
+
+    action: Literal["start_shift", "break", "end_shift"]
 
 
 class TaskAssign(BaseModel):

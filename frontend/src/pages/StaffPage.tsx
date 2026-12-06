@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
+  Bell,
   BellRing,
   CheckCircle2,
   Clock,
+  Coffee,
   Eye,
   EyeOff,
   LogOut,
+  Play,
+  Power,
+  RotateCcw,
   ShieldAlert,
 } from "lucide-react";
-import { Badge, Card, EmptyState, Skeleton, Toast } from "../components/ui";
+import { useSearchParams } from "react-router-dom";
+import { Badge, Button, Card, EmptyState, Input, Modal, Skeleton, Toast } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiRequest } from "../lib/api";
 import {
@@ -33,6 +39,71 @@ const PRIORITY_STRIPE: Record<TaskPriority, string> = {
   low: "border-s-4 border-s-line",
 };
 
+interface AvailabilityInfo {
+  availability: "off_shift" | "available" | "busy" | "on_break";
+  shift_toggle: "started" | "on_break" | "ended" | null;
+  active_tasks: number;
+  capacity: number;
+  on_shift_scheduled: boolean;
+}
+
+interface StaffNotification {
+  id: string;
+  kind: "new_task" | "reminder" | "escalation";
+  title: string;
+  body: string;
+  task_id: string;
+  read: boolean;
+  created_at: string;
+}
+
+interface PendingUndoAction {
+  taskId: string;
+  action: "acknowledge" | "complete";
+  previousStatus: TaskItem["status"];
+  note?: string;
+  secondsLeft: number;
+  timerId: number;
+}
+
+const AVAILABILITY_META: Record<
+  AvailabilityInfo["availability"],
+  { label: string; tone: "success" | "warning" | "danger" | "neutral" }
+> = {
+  available: { label: "Available", tone: "success" },
+  busy: { label: "Busy (at capacity)", tone: "danger" },
+  on_break: { label: "On break", tone: "warning" },
+  off_shift: { label: "Off shift", tone: "neutral" },
+};
+
+function playChimeAndVibrate() {
+  try {
+    if ("vibrate" in navigator) {
+      navigator.vibrate([180, 80, 180]);
+    }
+  } catch {
+    // Ignore vibration errors on unsupported devices.
+  }
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(784, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1046.5, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.34);
+  } catch {
+    // Ignore autoplay-blocked audio context.
+  }
+}
+
 function formatSlaCountdown(ackDueAt: string, status: TaskItem["status"], nowMs: number): {
   label: string;
   overdue: boolean;
@@ -52,17 +123,34 @@ function formatSlaCountdown(ackDueAt: string, status: TaskItem["status"], nowMs:
 }
 
 /**
- * Mobile-first Staff workspace showing urgency-sorted tasks with Acknowledge and Complete actions.
+ * Mobile-first Staff PWA workspace with push/audio/vibration alerts and 5-second undo updates.
  */
 export function StaffPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, changePassword } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusedTaskId = searchParams.get("task");
+
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [availability, setAvailability] = useState<AvailabilityInfo | null>(null);
+  const [togglingShift, setTogglingShift] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [hideEnglish, setHideEnglish] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [newPass, setNewPass] = useState("");
+  const [confirmPass, setConfirmPass] = useState("");
+  const [passError, setPassError] = useState<string | null>(null);
+  const [savingPass, setSavingPass] = useState(false);
+
+  const [pendingUndo, setPendingUndo] = useState<PendingUndoAction | null>(null);
+  const [latestAlert, setLatestAlert] = useState<StaffNotification | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() =>
+    typeof Notification !== "undefined" ? Notification.permission : "denied",
+  );
+  const seenNotifIds = useRef<Set<string>>(new Set());
+  const initialNotifLoad = useRef(true);
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
 
   const loadTasks = useCallback(async () => {
     try {
@@ -73,9 +161,69 @@ export function StaffPage() {
     }
   }, []);
 
+  const loadAvailability = useCallback(async () => {
+    try {
+      const data = await apiRequest<AvailabilityInfo>("/staff/availability");
+      setAvailability(data);
+    } catch {
+      // Ignore if profile missing.
+    }
+  }, []);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const items = await apiRequest<StaffNotification[]>("/staff/notifications");
+      if (initialNotifLoad.current) {
+        items.forEach((n) => seenNotifIds.current.add(n.id));
+        initialNotifLoad.current = false;
+        return;
+      }
+      const fresh = items.filter((n) => !n.read && !seenNotifIds.current.has(n.id));
+      if (fresh.length > 0) {
+        fresh.forEach((n) => seenNotifIds.current.add(n.id));
+        const newest = fresh[0];
+        setLatestAlert(newest);
+        playChimeAndVibrate();
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          const opts = {
+            body: newest.body,
+            icon: "/icon.svg",
+            tag: `tamam-task-${newest.task_id}`,
+            data: { taskId: newest.task_id },
+          };
+          if (swRegRef.current) {
+            void swRegRef.current.showNotification(newest.title, opts);
+          } else {
+            const n = new Notification(newest.title, opts);
+            n.onclick = () => {
+              window.focus();
+              setSearchParams({ task: newest.task_id });
+            };
+          }
+        }
+        void loadTasks();
+      }
+    } catch {
+      // Ignore polling errors.
+    }
+  }, [loadTasks, setSearchParams]);
+
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw.js")
+        .then((reg) => {
+          swRegRef.current = reg;
+        })
+        .catch(() => {
+          // Ignore SW registration failures.
+        });
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    void loadTasks().finally(() => {
+    void Promise.all([loadTasks(), loadAvailability(), loadNotifications()]).finally(() => {
       if (active) {
         setLoadingInitial(false);
       }
@@ -83,7 +231,9 @@ export function StaffPage() {
 
     const pollTimer = window.setInterval(() => {
       void loadTasks();
-    }, 5000);
+      void loadAvailability();
+      void loadNotifications();
+    }, 3000);
     const clockTimer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
@@ -93,7 +243,44 @@ export function StaffPage() {
       window.clearInterval(pollTimer);
       window.clearInterval(clockTimer);
     };
-  }, [loadTasks]);
+  }, [loadTasks, loadAvailability, loadNotifications]);
+
+  useEffect(() => {
+    if (!focusedTaskId || loadingInitial) return;
+    const el = document.getElementById(`staff-task-${focusedTaskId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focusedTaskId, loadingInitial, tasks.length]);
+
+  useEffect(() => {
+    if (!pendingUndo) return;
+    const id = window.setInterval(() => {
+      setPendingUndo((prev) =>
+        prev && prev.secondsLeft > 1 ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : prev,
+      );
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [pendingUndo?.taskId, pendingUndo?.action]);
+
+  async function handleEnableAlerts() {
+    if (typeof Notification === "undefined") return;
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === "granted" && swRegRef.current && "pushManager" in swRegRef.current) {
+      try {
+        const sub = await swRegRef.current.pushManager.getSubscription();
+        if (sub) {
+          await apiRequest("/staff/push-subscribe", {
+            method: "POST",
+            body: JSON.stringify(sub.toJSON()),
+          });
+        }
+      } catch {
+        // PushManager subscription optional without VAPID key.
+      }
+    }
+  }
 
   const sortedTasks = useMemo(() => {
     return [...tasks].sort((a, b) => {
@@ -118,20 +305,102 @@ export function StaffPage() {
     });
   }, [tasks]);
 
-  async function handleAction(taskId: string, action: "acknowledge" | "complete") {
-    setBusyId(taskId);
-    setError(null);
+  async function commitAction(
+    taskId: string,
+    action: "acknowledge" | "complete",
+    note?: string,
+  ) {
     try {
-      const note = notes[taskId]?.trim() || undefined;
       await apiRequest<TaskItem>(`/tasks/${taskId}/${action}`, {
         method: "POST",
         body: JSON.stringify({ note }),
       });
       await loadTasks();
+      await loadAvailability();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Action failed");
+      await loadTasks();
+    }
+  }
+
+  async function handleShiftAction(action: "start_shift" | "break" | "end_shift") {
+    setTogglingShift(true);
+    setError(null);
+    try {
+      const next = await apiRequest<AvailabilityInfo>("/staff/availability", {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      setAvailability(next);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to update availability");
     } finally {
-      setBusyId(null);
+      setTogglingShift(false);
+    }
+  }
+
+  function handleAction(task: TaskItem, action: "acknowledge" | "complete") {
+    setError(null);
+    if (pendingUndo) {
+      window.clearTimeout(pendingUndo.timerId);
+      void commitAction(pendingUndo.taskId, pendingUndo.action, pendingUndo.note);
+      setPendingUndo(null);
+    }
+
+    const previousStatus = task.status;
+    const optimisticStatus: TaskItem["status"] =
+      action === "acknowledge" ? "acknowledged" : "completed";
+    const note = action === "complete" ? notes[task.id]?.trim() || undefined : undefined;
+
+    setTasks((prev) =>
+      prev.map((item) => (item.id === task.id ? { ...item, status: optimisticStatus } : item)),
+    );
+
+    const timerId = window.setTimeout(() => {
+      setPendingUndo(null);
+      void commitAction(task.id, action, note);
+    }, 5000);
+
+    setPendingUndo({
+      taskId: task.id,
+      action,
+      previousStatus,
+      note,
+      secondsLeft: 5,
+      timerId,
+    });
+  }
+
+  function handleUndo() {
+    if (!pendingUndo) return;
+    window.clearTimeout(pendingUndo.timerId);
+    const { taskId, previousStatus } = pendingUndo;
+    setTasks((prev) =>
+      prev.map((item) => (item.id === taskId ? { ...item, status: previousStatus } : item)),
+    );
+    setPendingUndo(null);
+  }
+
+  async function handleForcedPasswordChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPassError(null);
+    if (newPass.length < 8) {
+      setPassError("Password must be at least 8 characters.");
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassError("Passwords do not match.");
+      return;
+    }
+    setSavingPass(true);
+    try {
+      await changePassword(null, newPass);
+      setNewPass("");
+      setConfirmPass("");
+    } catch (err) {
+      setPassError(err instanceof ApiError ? err.message : "Failed to update password");
+    } finally {
+      setSavingPass(false);
     }
   }
 
@@ -163,7 +432,18 @@ export function StaffPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              {typeof Notification !== "undefined" && notifPerm !== "granted" && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableAlerts()}
+                  aria-label="Enable push alerts"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-gold-500/40 bg-navy-900 px-2.5 text-xs font-medium text-gold-300 transition hover:bg-navy-800"
+                >
+                  <Bell className="h-4 w-4" />
+                  <span>Alerts</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={logout}
@@ -202,10 +482,119 @@ export function StaffPage() {
               )}
             </button>
           </div>
+
+          {availability && (
+            <div className="mt-2.5 space-y-2 rounded-xl border border-gold-500/25 bg-navy-900/80 p-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <Badge tone={AVAILABILITY_META[availability.availability].tone}>
+                  {AVAILABILITY_META[availability.availability].label}
+                </Badge>
+                <span className="font-mono tabular-nums text-ivory/80">
+                  Load: {availability.active_tasks} / {availability.capacity}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={togglingShift}
+                  onClick={() => void handleShiftAction("start_shift")}
+                  className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition ${
+                    availability.availability === "available" ||
+                    availability.availability === "busy"
+                      ? "bg-success text-white"
+                      : "border border-gold-500/30 bg-navy-950 text-ivory hover:bg-navy-800"
+                  }`}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Start shift</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingShift}
+                  onClick={() => void handleShiftAction("break")}
+                  className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition ${
+                    availability.availability === "on_break"
+                      ? "bg-warning text-white"
+                      : "border border-gold-500/30 bg-navy-950 text-ivory hover:bg-navy-800"
+                  }`}
+                >
+                  <Coffee className="h-3 w-3" />
+                  <span>Break</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingShift}
+                  onClick={() => void handleShiftAction("end_shift")}
+                  className={`flex min-h-[44px] items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition ${
+                    availability.availability === "off_shift"
+                      ? "bg-navy-800 text-gold-300 ring-1 ring-gold-500/50"
+                      : "border border-gold-500/30 bg-navy-950 text-ivory hover:bg-navy-800"
+                  }`}
+                >
+                  <Power className="h-3 w-3" />
+                  <span>End shift</span>
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
+        <Modal
+          open={Boolean(user?.must_change_password)}
+          onClose={() => {}}
+          title="Change temporary password"
+          subtitle="You must set a personal password before starting your shift."
+        >
+          <form onSubmit={(e) => void handleForcedPasswordChange(e)} className="space-y-4">
+            <Input
+              id="forced_new_password"
+              label="New password"
+              tone="dark"
+              type="password"
+              required
+              minLength={8}
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+            />
+            <Input
+              id="forced_confirm_password"
+              label="Confirm password"
+              tone="dark"
+              type="password"
+              required
+              minLength={8}
+              value={confirmPass}
+              onChange={(e) => setConfirmPass(e.target.value)}
+            />
+            {passError && <Toast tone="danger" message={passError} />}
+            <Button type="submit" disabled={savingPass} className="w-full">
+              {savingPass ? "Updating..." : "Save password"}
+            </Button>
+          </form>
+        </Modal>
+
         {/* Main Content */}
-        <main className="flex-1 space-y-3.5 px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <main className="flex-1 space-y-3.5 px-4 py-4 pb-[calc(5rem+env(safe-area-inset-bottom))]">
+          {latestAlert && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchParams({ task: latestAlert.task_id });
+                void apiRequest(`/staff/notifications/${latestAlert.id}/read`, { method: "POST" });
+                setLatestAlert(null);
+              }}
+              className="flex w-full items-start justify-between gap-2 rounded-xl border border-gold-500/50 bg-navy-900 px-3.5 py-2.5 text-left text-xs text-ivory shadow-royal"
+            >
+              <div>
+                <div className="font-semibold text-gold-300">{latestAlert.title}</div>
+                <div className="mt-0.5 text-ivory/90">{latestAlert.body}</div>
+              </div>
+              <span className="shrink-0 text-[11px] font-semibold text-gold-300 underline">
+                Open
+              </span>
+            </button>
+          )}
+
           {error && <Toast tone="danger" message={error} />}
 
           {loadingInitial ? (
@@ -225,11 +614,14 @@ export function StaffPage() {
                 const overdue = isTaskOverdue(task);
                 const sla = formatSlaCountdown(task.ack_due_at, task.status, nowMs);
                 const feasibilityText = formatFeasibility(task.feasibility);
+                const isFocused = focusedTaskId === task.id;
 
                 return (
-                  <li key={task.id} className="animate-slide-in">
+                  <li key={task.id} id={`staff-task-${task.id}`} className="animate-slide-in">
                     <Card
-                      className={`border-line bg-white p-4 ${PRIORITY_STRIPE[task.priority]}`}
+                      className={`border-line bg-white p-4 ${PRIORITY_STRIPE[task.priority]} ${
+                        isFocused ? "ring-2 ring-gold-500" : ""
+                      }`}
                     >
                       {/* Top badges + Room */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -251,6 +643,7 @@ export function StaffPage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {task.sla_flagged && <Badge tone="danger">SLA flagged</Badge>}
                           {overdue && <Badge tone="danger">Overdue</Badge>}
                           <Badge
                             tone={
@@ -273,13 +666,13 @@ export function StaffPage() {
                             <p
                               dir="auto"
                               lang={task.instruction.language}
-                              className="whitespace-pre-line text-lg font-semibold leading-relaxed text-ink"
+                              className="max-w-[70ch] whitespace-pre-line text-lg font-semibold leading-relaxed text-ink"
                             >
                               {task.instruction.local}
                             </p>
 
                             {!hideEnglish && task.instruction.language !== "en" && (
-                              <p className="whitespace-pre-line border-t border-line pt-2 text-sm leading-relaxed text-muted">
+                              <p className="max-w-[70ch] whitespace-pre-line border-t border-line pt-2 text-sm leading-relaxed text-muted">
                                 {task.instruction.en}
                               </p>
                             )}
@@ -322,7 +715,8 @@ export function StaffPage() {
                           <span>{sla.label}</span>
                         </span>
                         <span className="tabular-nums text-muted">
-                          Due {new Date(task.ack_due_at).toLocaleTimeString([], {
+                          Due{" "}
+                          {new Date(task.ack_due_at).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
@@ -353,16 +747,15 @@ export function StaffPage() {
                         </div>
                       )}
 
-                      {/* Big Touch-Friendly Actions */}
+                      {/* Big One-Tap Actions with Instant Update + 5s Undo */}
                       {task.status === "assigned" && (
                         <div className="mt-3.5">
                           <button
                             type="button"
-                            disabled={busyId === task.id}
-                            onClick={() => void handleAction(task.id, "acknowledge")}
-                            className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-navy-900 px-4 py-3 text-sm font-semibold text-gold-300 shadow-sm transition hover:bg-navy-800 disabled:opacity-50"
+                            onClick={() => handleAction(task, "acknowledge")}
+                            className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-navy-900 px-4 py-3 text-base font-semibold text-gold-300 shadow-sm transition hover:bg-navy-800"
                           >
-                            <CheckCircle2 className="h-4 w-4" />
+                            <CheckCircle2 className="h-5 w-5" />
                             <span>Acknowledge</span>
                           </button>
                         </div>
@@ -382,12 +775,11 @@ export function StaffPage() {
                           />
                           <button
                             type="button"
-                            disabled={busyId === task.id}
-                            onClick={() => void handleAction(task.id, "complete")}
-                            className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-success px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50"
+                            onClick={() => handleAction(task, "complete")}
+                            className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-success px-4 py-3 text-base font-semibold text-white shadow-sm transition hover:opacity-95"
                           >
-                            <CheckCircle2 className="h-4 w-4" />
-                            <span>Complete</span>
+                            <CheckCircle2 className="h-5 w-5" />
+                            <span>Done</span>
                           </button>
                         </div>
                       )}
@@ -405,6 +797,29 @@ export function StaffPage() {
             </ul>
           )}
         </main>
+
+        {/* Sticky 5-second Undo Bar */}
+        {pendingUndo && (
+          <div className="sticky bottom-0 z-30 border-t border-gold-500/40 bg-navy-950 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-ivory shadow-royal-lg">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium">
+                Marked{" "}
+                <strong className="text-gold-300">
+                  {pendingUndo.action === "acknowledge" ? "acknowledged" : "done"}
+                </strong>{" "}
+                · saving in {pendingUndo.secondsLeft}s
+              </span>
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-gold-500 px-4 text-xs font-bold text-navy-950 transition hover:bg-gold-300"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Undo</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -9,12 +9,14 @@ import {
   ClipboardList,
   Database,
   FileSearch,
+  KeyRound,
   Languages,
   LogOut,
   Menu,
   ShieldAlert,
   Sliders,
   UserCheck,
+  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -30,7 +32,9 @@ import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
 import { SandboxDataTab } from "../components/manager/SandboxDataTab";
 import { ScorecardTab } from "../components/manager/ScorecardTab";
 import { SecurityTab } from "../components/manager/SecurityTab";
+import { StayAccessTab } from "../components/manager/StayAccessTab";
 import { TaskBoardTab } from "../components/manager/TaskBoardTab";
+import { TeamTab } from "../components/manager/TeamTab";
 import { TranslationsTab } from "../components/manager/TranslationsTab";
 import { Badge, Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -39,6 +43,8 @@ import { apiRequest } from "../lib/api";
 type ManagerTab =
   | "overview"
   | "board"
+  | "stay-access"
+  | "team"
   | "approvals"
   | "alerts"
   | "agent-runs"
@@ -121,6 +127,8 @@ export function ManagerPage() {
       items: [
         { key: "overview" as const, label: "Overview", icon: Activity },
         { key: "board" as const, label: "Task board", icon: ClipboardList },
+        { key: "stay-access" as const, label: "Stay access", icon: KeyRound },
+        { key: "team" as const, label: "Team", icon: Users },
         { key: "approvals" as const, label: "Approvals", icon: UserCheck, badge: pendingApprovals },
         { key: "alerts" as const, label: "Emergency alerts", icon: AlertOctagon, badge: alerts.length, danger: true },
       ],
@@ -300,6 +308,8 @@ export function ManagerPage() {
             <div key={activeTab} className="animate-slide-in">
               {activeTab === "overview" && <OverviewTab />}
               {activeTab === "board" && <TaskBoardTab />}
+              {activeTab === "stay-access" && <StayAccessTab />}
+              {activeTab === "team" && <TeamTab />}
               {activeTab === "approvals" && (
                 <ApprovalsTab onPendingCountChange={setPendingApprovals} />
               )}

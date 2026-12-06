@@ -1,6 +1,7 @@
 """Deterministic synthetic hotel data generator and reset logic for Al Noor Grand Dubai."""
 
 import random
+import secrets
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -144,8 +145,11 @@ def _generate_reservations(
     def add_booking(room_num: str, start: datetime, end: datetime, status: str) -> None:
         guest = next_guest()
         booked_ranges.setdefault(room_num, []).append((start, end))
+        code = f"TM-{1001 + len(reservations)}"
         reservations.append(
             {
+                "booking_code": code,
+                "stay_nonce": secrets.token_hex(6),
                 "guest_name": guest["name"],
                 "guest_email": guest["email"],
                 "room_number": room_num,
@@ -160,16 +164,19 @@ def _generate_reservations(
         ci = today - timedelta(days=rng.randint(1, 4))
         co = today + timedelta(days=rng.randint(1, 4))
         if idx == 0:
-            # Ensure the seeded demo guest account always has an active in-house room.
+            # Ensure the seeded demo reservation is always active in-house.
             booked_ranges.setdefault(room["number"], []).append((ci, co))
             reservations.append(
                 {
+                    "booking_code": "TM-1001",
+                    "stay_nonce": secrets.token_hex(6),
                     "guest_name": "Layla Al Mansoori",
                     "guest_email": "guest@tamam.hotel",
                     "room_number": room["number"],
                     "check_in": ci,
                     "check_out": co,
                     "status": "in_house",
+                    "is_demo": True,
                 }
             )
         else:
@@ -427,6 +434,7 @@ async def _ensure_sandbox_indexes(db: AsyncDatabase) -> None:
     await db["security_events"].create_index([("created_at", -1)])
     await db["alerts"].create_index([("acknowledged", 1), ("created_at", -1)])
     await db["translations"].create_index([("task_id", 1), ("created_at", -1)])
+    await db["reservations"].create_index("booking_code", unique=True, sparse=True)
 
 
 async def reset_sandbox_data(db: AsyncDatabase) -> dict[str, Any]:

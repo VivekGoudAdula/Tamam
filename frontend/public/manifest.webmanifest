@@ -1,0 +1,18 @@
+{
+  "name": "Tamam Staff",
+  "short_name": "Tamam",
+  "description": "Al Noor Grand Dubai staff task queue and shift console",
+  "start_url": "/staff",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070D1F",
+  "theme_color": "#070D1F",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

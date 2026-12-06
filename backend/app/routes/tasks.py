@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.db import db_manager
 from app.dependencies import require_role
+from app.notifications import notify_staff
 from app.schemas import Department, TaskActionNote, TaskAssign, TaskCreate, TaskStatus, UserOut
 from app.task_service import (
     compute_ack_due_at,
@@ -128,7 +129,7 @@ async def assign_task(
     if task_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
-    _ensure_transition(task_doc["status"], {"open", "assigned"}, "assigned")
+    _ensure_transition(task_doc["status"], {"open", "queued", "assigned"}, "assigned")
 
     staff_doc = await db["staff"].find_one({"_id": staff_oid})
     if staff_doc is None:
@@ -172,6 +173,14 @@ async def assign_task(
         status_before=status_before,
         status_after="assigned",
         note=audit_note,
+    )
+    await notify_staff(
+        db,
+        staff_id_str,
+        kind="new_task",
+        title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
+        body=task_doc.get("title", "New task assigned"),
+        task_id=task_id,
     )
     return serialize_task(updated)
 
@@ -229,6 +238,14 @@ async def acknowledge_task(
         status_before="assigned",
         status_after="acknowledged",
         note=audit_note,
+    )
+    await notify_staff(
+        db,
+        staff_id_str,
+        kind="new_task",
+        title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
+        body=task_doc.get("title", "New task assigned"),
+        task_id=task_id,
     )
     return serialize_task(updated)
 
@@ -296,6 +313,14 @@ async def complete_task(
         status_before="acknowledged",
         status_after="completed",
         note=audit_note,
+    )
+    await notify_staff(
+        db,
+        staff_id_str,
+        kind="new_task",
+        title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
+        body=task_doc.get("title", "New task assigned"),
+        task_id=task_id,
     )
     sla_scale = await get_sla_scale(db)
     await trigger_guest_confirmation(db, updated, completed_at, sla_scale)

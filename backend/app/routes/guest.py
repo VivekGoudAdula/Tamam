@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.agent import run_guest_agent
 from app.db import db_manager
-from app.dependencies import require_role
+from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, require_role
 from app.safety import redact_pii
 from app.schemas import (
     GuestChatRequest,
@@ -31,8 +31,32 @@ GuestUser = Annotated[UserOut, Depends(require_role("guest"))]
 VALID_REPLY_LANGUAGES = {"en", "ar", "hi", "ru"}
 
 
+async def _get_active_reservation(db: Any, current_user: UserOut) -> dict[str, Any] | None:
+    """Resolve the active reservation for a stay-bound guest (or eval user fallback)."""
+    try:
+        res_doc = await db["reservations"].find_one({"_id": ObjectId(current_user.id)})
+    except Exception:
+        res_doc = None
+    if res_doc is None:
+        res_doc = await db["reservations"].find_one(
+            {"guest_email": current_user.email, "status": {"$in": list(ACTIVE_STAY_STATUSES)}}
+        )
+    if res_doc is None or res_doc.get("status") not in ACTIVE_STAY_STATUSES:
+        return None
+    if datetime.now(UTC) > compute_stay_expiry(res_doc["check_out"]):
+        return None
+    return res_doc
+
+
 async def _resolve_reply_language(db: Any, current_user: UserOut) -> str:
-    """Resolve the guest's reply_language from profile, falling back to preferred_language or en."""
+    """Resolve the guest's reply_language from their stay reservation or profile."""
+    try:
+        res_doc = await db["reservations"].find_one({"_id": ObjectId(current_user.id)})
+        if res_doc and res_doc.get("reply_language") in VALID_REPLY_LANGUAGES:
+            return str(res_doc["reply_language"])
+    except Exception:
+        pass
+
     guest_doc = await db["guests"].find_one({"email": current_user.email})
     if guest_doc:
         lang = guest_doc.get("reply_language") or guest_doc.get("preferred_language")
@@ -67,13 +91,11 @@ async def create_guest_request(
 ) -> dict[str, Any]:
     """Create a task from a guest's free-text request using their in-house room."""
     db = db_manager.get_database()
-    reservation = await db["reservations"].find_one(
-        {"guest_email": current_user.email, "status": "in_house"}
-    )
+    reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No active in-house reservation found for your account",
+            detail="No active stay reservation found",
         )
 
     text = payload.text.strip()
@@ -154,13 +176,11 @@ async def post_guest_chat(
 ) -> dict[str, Any]:
     """Send a chat message to Tamam Agent v1 and return the reply and created tasks."""
     db = db_manager.get_database()
-    reservation = await db["reservations"].find_one(
-        {"guest_email": current_user.email, "status": "in_house"}
-    )
+    reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No active in-house reservation found for your account",
+            detail="No active stay reservation found",
         )
 
     reply_language = await _resolve_reply_language(db, current_user)
@@ -247,6 +267,10 @@ async def update_guest_language(
 ) -> dict[str, str]:
     """Persist the logged-in guest's chosen reply_language."""
     db = db_manager.get_database()
+    await db["reservations"].update_one(
+        {"_id": ObjectId(current_user.id)},
+        {"$set": {"reply_language": payload.reply_language}},
+    )
     await db["users"].update_one(
         {"_id": ObjectId(current_user.id)},
         {"$set": {"reply_language": payload.reply_language}},

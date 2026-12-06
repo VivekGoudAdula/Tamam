@@ -43,6 +43,7 @@ const DEPARTMENTS: Department[] = [
 const PRIORITIES: TaskPriority[] = ["low", "normal", "high", "urgent"];
 const STATUS_COLUMNS: TaskStatus[] = [
   "open",
+  "queued",
   "assigned",
   "acknowledged",
   "completed",
@@ -326,9 +327,10 @@ export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
                           <div className="break-words font-semibold leading-snug text-navy-950">
                             {task.title}
                           </div>
-                          {(task.escalated || overdue) && (
+                          {(task.escalated || task.sla_flagged || overdue) && (
                             <div className="flex flex-wrap gap-1">
                               {task.escalated && <Badge tone="danger">escalated</Badge>}
+                              {task.sla_flagged && <Badge tone="danger">SLA flagged</Badge>}
                               {overdue && <Badge tone="danger">Overdue</Badge>}
                             </div>
                           )}
@@ -415,7 +417,9 @@ export function TaskBoardTab({ embedded = false }: { embedded?: boolean }) {
                           )}
                         </div>
 
-                        {(task.status === "open" || task.status === "assigned") &&
+                        {(task.status === "open" ||
+                          task.status === "queued" ||
+                          task.status === "assigned") &&
                           deptStaff.length > 0 && (
                             <div className="flex gap-1.5 pt-1">
                               <select

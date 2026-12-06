@@ -2,6 +2,7 @@
 
 import csv
 import io
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -11,20 +12,33 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.analytics import compute_analytics, get_metric_drilldown
 from app.config import get_settings
 from app.db import db_manager
-from app.dependencies import require_role
+from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, require_role
 from app.eval_runner import start_eval_run
 from app.policy import format_approval_chat_message, serialize_approval
 from app.safety import mask_email, mask_phone, redact_pii
 from app.sandbox import HOTEL_NAME, SANDBOX_COLLECTIONS, reset_sandbox_data
+from app.security import create_stay_qr_token, hash_password
 from app.schemas import (
     ApprovalApproveRequest,
     ApprovalRejectRequest,
+    DepartmentCapacitiesRequest,
     EvalRunRequest,
     PIIRevealRequest,
     SettingsUpdateRequest,
     SimulationUpdateRequest,
+    StaffCreateRequest,
+    StaffUpdateRequest,
     TranslationRateRequest,
     UserOut,
+)
+from app.staff_service import (
+    DEFAULT_CAPACITY,
+    compute_staff_availability,
+    current_shift_name,
+    get_active_task_counts,
+    get_department_capacities,
+    is_staff_scheduled_now,
+    reassign_tasks_for_deactivated_staff,
 )
 from app.task_service import (
     create_task_record,
@@ -619,6 +633,437 @@ async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any
     return _serialize_doc(doc, mask_pii=False)
 
 
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
+
+
 @router.get("/eval/runs/{run_id}/progress")
 async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
     """Return lightweight progress and status for an eval run."""
@@ -631,6 +1076,437 @@ async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
     return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
 
 
 @router.post("/approvals/{approval_id}/reject")
@@ -953,6 +1829,437 @@ async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any
     return _serialize_doc(doc, mask_pii=False)
 
 
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
+
+
 @router.get("/eval/runs/{run_id}/progress")
 async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
     """Return lightweight progress and status for an eval run."""
@@ -965,6 +2272,437 @@ async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
     return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
 
 
 @router.get("/agent-runs")
@@ -1355,6 +3093,437 @@ async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any
     return _serialize_doc(doc, mask_pii=False)
 
 
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
+
+
 @router.get("/eval/runs/{run_id}/progress")
 async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
     """Return lightweight progress and status for an eval run."""
@@ -1367,6 +3536,437 @@ async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
     return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
 
 
 @router.post("/approvals/{approval_id}/reject")
@@ -1689,6 +4289,437 @@ async def get_eval_run(run_id: str, _current_user: ManagerUser) -> dict[str, Any
     return _serialize_doc(doc, mask_pii=False)
 
 
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}
+
+
 @router.get("/eval/runs/{run_id}/progress")
 async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict[str, Any]:
     """Return lightweight progress and status for an eval run."""
@@ -1701,3 +4732,434 @@ async def get_eval_run_progress(run_id: str, _current_user: ManagerUser) -> dict
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval run not found")
     return _serialize_doc(doc, mask_pii=False)
+
+
+@router.get("/stay-access")
+async def list_stay_access(_current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List reservations with booking codes and signed QR tokens for stay access."""
+    db = db_manager.get_database()
+    cursor = (
+        db["reservations"]
+        .find({"status": {"$in": list(ACTIVE_STAY_STATUSES)}})
+        .sort([("is_demo", -1), ("room_number", 1)])
+        .limit(200)
+    )
+    items: list[dict[str, Any]] = []
+    async for doc in cursor:
+        res_id = str(doc["_id"])
+        stay_nonce = str(doc.get("stay_nonce") or res_id)
+        stay_token = create_stay_qr_token(res_id, stay_nonce)
+        expires_at = compute_stay_expiry(doc["check_out"])
+        items.append(
+            {
+                "id": res_id,
+                "booking_code": doc.get("booking_code") or f"TM-{res_id[-4:].upper()}",
+                "guest_name": doc.get("guest_name", ""),
+                "room_number": doc.get("room_number", ""),
+                "status": doc.get("status", ""),
+                "check_in": doc["check_in"].isoformat(),
+                "check_out": doc["check_out"].isoformat(),
+                "expires_at": expires_at.isoformat(),
+                "stay_token": stay_token,
+                "is_demo": bool(doc.get("is_demo", False)),
+            }
+        )
+    return items
+
+
+@router.get("/team")
+async def list_team(_current_user: ManagerUser) -> dict[str, Any]:
+    """List all staff members with live availability, capacity, and shifts."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    today_iso = now.date().isoformat()
+    shift_name = current_shift_name(now)
+
+    capacities = await get_department_capacities(db)
+    counts = await get_active_task_counts(db)
+
+    one_off_by_email: dict[str, list[dict[str, str]]] = {}
+    current_shift_emails: set[str] = set()
+    async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
+        email = s.get("staff_email", "")
+        one_off_by_email.setdefault(email, []).append(
+            {"date": s["date"], "shift": s["shift"]}
+        )
+        if s["date"] == today_iso and s["shift"] == shift_name:
+            current_shift_emails.add(email)
+
+    users_by_email: dict[str, dict[str, Any]] = {}
+    async for u in db["users"].find(
+        {"role": "staff"},
+        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
+    ):
+        users_by_email[u["email"]] = u
+
+    staff_list: list[dict[str, Any]] = []
+    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+        sid = str(doc["_id"])
+        dept = doc["department"]
+        email = doc["email"]
+        user_doc = users_by_email.get(email)
+        cap = capacities.get(dept, DEFAULT_CAPACITY)
+        active_tasks = counts.get(sid, 0)
+        scheduled = is_staff_scheduled_now(doc, current_shift_emails, now)
+        availability = compute_staff_availability(
+            doc,
+            active_tasks=active_tasks,
+            capacity=cap,
+            on_shift_scheduled=scheduled,
+        )
+        staff_list.append(
+            {
+                "id": sid,
+                "user_id": doc.get("user_id") or (str(user_doc["_id"]) if user_doc else None),
+                "name": doc["name"],
+                "email": email,
+                "phone": doc.get("phone"),
+                "department": dept,
+                "languages": doc.get("languages", ["en"]),
+                "role": doc.get("role", "staff"),
+                "active": doc.get("active", True) is not False,
+                "shift_toggle": doc.get("shift_toggle"),
+                "on_shift_scheduled": scheduled,
+                "active_tasks": active_tasks,
+                "capacity": cap,
+                "availability": availability,
+                "weekly_shifts": doc.get("weekly_shifts") or {},
+                "one_off_shifts": one_off_by_email.get(email, []),
+                "must_change_password": bool(
+                    user_doc.get("must_change_password", False) if user_doc else False
+                ),
+                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+            }
+        )
+
+    return {"staff": staff_list, "department_capacities": capacities}
+
+
+@router.post("/team", status_code=status.HTTP_201_CREATED)
+async def create_team_member(
+    payload: StaffCreateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Create a staff member account and profile with temp password or invite link."""
+    db = db_manager.get_database()
+    email = payload.email.strip().lower()
+    if await db["users"].find_one({"email": email}) or await db["staff"].find_one({"email": email}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A team member with this email already exists",
+        )
+
+    now = datetime.now(UTC)
+    temp_password: str | None = None
+    invite_token: str | None = None
+    invite_expires_at: datetime | None = None
+
+    if payload.access_mode == "invite_link":
+        invite_token = secrets.token_urlsafe(24)
+        invite_expires_at = now + timedelta(days=7)
+        password_hash = hash_password(secrets.token_urlsafe(16))
+        must_change = True
+    else:
+        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
+        password_hash = hash_password(temp_password)
+        must_change = True
+
+    user_res = await db["users"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "password_hash": password_hash,
+            "role": "staff",
+            "department": payload.department,
+            "active": True,
+            "must_change_password": must_change,
+            "invite_token": invite_token,
+            "invite_expires_at": invite_expires_at,
+            "created_at": now,
+        }
+    )
+    user_id = str(user_res.inserted_id)
+
+    staff_res = await db["staff"].insert_one(
+        {
+            "name": payload.name.strip(),
+            "email": email,
+            "phone": payload.phone.strip() if payload.phone else None,
+            "department": payload.department,
+            "role": payload.role,
+            "languages": payload.languages,
+            "user_id": user_id,
+            "active": True,
+            "shift_toggle": None,
+            "weekly_shifts": {},
+            "sim_behavior": "off",
+        }
+    )
+    staff_id = str(staff_res.inserted_id)
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_created",
+        task_id=staff_id,
+        status_before=None,
+        status_after="active",
+        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+    )
+
+    return {
+        "id": staff_id,
+        "user_id": user_id,
+        "name": payload.name.strip(),
+        "email": email,
+        "department": payload.department,
+        "role": payload.role,
+        "temp_password": temp_password,
+        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+    }
+
+
+@router.patch("/team/capacities")
+async def update_department_capacities(
+    payload: DepartmentCapacitiesRequest,
+    current_user: ManagerUser,
+) -> dict[str, int]:
+    """Update active task capacity per person for each department."""
+    db = db_manager.get_database()
+    cleaned = {dept: max(1, min(20, int(cap))) for dept, cap in payload.capacities.items()}
+    await db["settings"].update_one(
+        {"_id": "department_capacities"},
+        {"$set": {"capacities": cleaned}},
+        upsert=True,
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.capacity_updated",
+        task_id="department_capacities",
+        status_before=None,
+        status_after="updated",
+        note=f"Updated department capacities: {cleaned}",
+    )
+    return await get_department_capacities(db)
+
+
+@router.patch("/team/{staff_id}")
+async def update_team_member(
+    staff_id: str,
+    payload: StaffUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Edit a staff member's profile, languages, role, or shifts (weekly + one-off)."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    updates: dict[str, Any] = {}
+    user_updates: dict[str, Any] = {}
+    if payload.name is not None:
+        updates["name"] = payload.name.strip()
+        user_updates["name"] = payload.name.strip()
+    if payload.phone is not None:
+        updates["phone"] = payload.phone.strip() or None
+    if payload.department is not None:
+        updates["department"] = payload.department
+        user_updates["department"] = payload.department
+    if payload.languages is not None:
+        updates["languages"] = payload.languages
+    if payload.role is not None:
+        updates["role"] = payload.role
+    if payload.weekly_shifts is not None:
+        updates["weekly_shifts"] = payload.weekly_shifts
+
+    if updates:
+        await db["staff"].update_one({"_id": oid}, {"$set": updates})
+    if user_updates:
+        await db["users"].update_one({"email": staff_doc["email"]}, {"$set": user_updates})
+
+    dept_for_shift = updates.get("department", staff_doc["department"])
+    name_for_shift = updates.get("name", staff_doc["name"])
+
+    if payload.add_one_off_shift:
+        s_date = str(payload.add_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.add_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift in {"morning", "evening", "night"}:
+            await db["shifts"].update_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                },
+                {
+                    "$set": {
+                        "date": s_date,
+                        "shift": s_shift,
+                        "department": dept_for_shift,
+                        "staff_name": name_for_shift,
+                        "staff_email": staff_doc["email"],
+                    }
+                },
+                upsert=True,
+            )
+
+    if payload.remove_one_off_shift:
+        s_date = str(payload.remove_one_off_shift.get("date", "")).strip()
+        s_shift = str(payload.remove_one_off_shift.get("shift", "")).strip()
+        if s_date and s_shift:
+            await db["shifts"].delete_one(
+                {
+                    "date": s_date,
+                    "shift": s_shift,
+                    "staff_email": staff_doc["email"],
+                }
+            )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_updated",
+        task_id=staff_id,
+        status_before=None,
+        status_after="updated",
+        note=f"Updated {name_for_shift} ({', '.join(updates.keys()) or 'shifts'})",
+    )
+    return {"ok": True, "id": staff_id}
+
+
+@router.post("/team/{staff_id}/deactivate")
+async def deactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Deactivate a staff member, block login, and reassign their open tasks."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": False, "shift_toggle": "ended"}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": False}},
+    )
+
+    reassigned_count = await reassign_tasks_for_deactivated_staff(
+        db,
+        staff_doc,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_deactivated",
+        task_id=staff_id,
+        status_before="active",
+        status_after="deactivated",
+        note=f"Deactivated {staff_doc['name']}; reassigned {reassigned_count} open task(s)",
+    )
+    return {"ok": True, "reassigned_tasks": reassigned_count}
+
+
+@router.post("/team/{staff_id}/reactivate")
+async def reactivate_team_member(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Reactivate a deactivated staff member."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    await db["staff"].update_one(
+        {"_id": oid},
+        {"$set": {"active": True, "shift_toggle": None}},
+    )
+    await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {"$set": {"active": True}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.staff_reactivated",
+        task_id=staff_id,
+        status_before="deactivated",
+        status_after="active",
+        note=f"Reactivated {staff_doc['name']}",
+    )
+    return {"ok": True}
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Generate a new temporary password for a staff member with forced change on next login."""
+    db = db_manager.get_database()
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    temp_password = f"Tm-{secrets.token_hex(4)}"
+    user_res = await db["users"].update_one(
+        {"email": staff_doc["email"]},
+        {
+            "$set": {
+                "password_hash": hash_password(temp_password),
+                "must_change_password": True,
+                "invite_token": None,
+                "invite_expires_at": None,
+            }
+        },
+    )
+    if user_res.matched_count == 0:
+        await db["users"].insert_one(
+            {
+                "name": staff_doc["name"],
+                "email": staff_doc["email"],
+                "password_hash": hash_password(temp_password),
+                "role": "staff",
+                "department": staff_doc["department"],
+                "active": staff_doc.get("active", True) is not False,
+                "must_change_password": True,
+                "created_at": datetime.now(UTC),
+            }
+        )
+
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="team.password_reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="must_change_password",
+        note=f"Reset temporary password for {staff_doc['name']}",
+    )
+    return {"temp_password": temp_password}

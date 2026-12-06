@@ -308,6 +308,29 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             for t in tasks_in_range
             if t.get("assigned_to") == sid and t.get("assigned_at") and t.get("acknowledged_at")
         ]
+        comp_mins = [
+            max(
+                0.0,
+                (
+                    _ensure_utc(t["completed_at"])
+                    - _ensure_utc(t.get("acknowledged_at") or t["created_at"])
+                ).total_seconds()
+                / 60.0,
+            )
+            for t in tasks_in_range
+            if t.get("assigned_to") == sid and t.get("completed_at")
+        ]
+        reminders_needed = sum(
+            int(t.get("reminders", 0))
+            for t in tasks_in_range
+            if t.get("assigned_to") == sid
+        )
+        guest_issues = sum(
+            1
+            for t in tasks_in_range
+            if t.get("assigned_to") == sid
+            and (t.get("reopened_by_guest") or int(t.get("reopen_count", 0)) > 0)
+        )
         on_shift = s["email"] in on_shift_emails
         staff_workload.append(
             {
@@ -317,6 +340,9 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
                 "open_tasks": open_cnt,
                 "completed_in_range": comp_cnt,
                 "median_ack_min": _percentile(ack_mins, 50),
+                "median_complete_min": _percentile(comp_mins, 50),
+                "reminders_needed": reminders_needed,
+                "guest_reported_issues": guest_issues,
                 "on_shift_now": on_shift,
             }
         )

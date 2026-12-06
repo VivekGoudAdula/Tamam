@@ -80,6 +80,7 @@ def serialize_task(doc: dict[str, Any]) -> dict[str, Any]:
         "reminders": doc.get("reminders", 0),
         "reassign_count": doc.get("reassign_count", 0),
         "escalated": doc.get("escalated", False),
+        "sla_flagged": doc.get("sla_flagged", False),
         "assignee_history": doc.get("assignee_history", []),
         "verification": doc.get("verification", "none"),
         "reopen_count": doc.get("reopen_count", 0),
