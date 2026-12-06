@@ -1,4 +1,4 @@
-"""FastAPI authentication and role-based authorization dependencies."""
+"""FastAPI authentication, tenant isolation, and role-based authorization dependencies."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -11,8 +11,10 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.db import db_manager
+from app.platform import find_user_by_id, get_hotel_by_id
 from app.schemas import Role, UserOut
 from app.security import decode_access_token
+from app.tenant import TenantDatabase, current_hotel_id, tenant_db
 
 bearer_scheme = HTTPBearer(auto_error=False)
 ACTIVE_STAY_STATUSES = {"upcoming", "arriving", "in_house", "departing"}
@@ -40,7 +42,7 @@ def compute_stay_expiry(check_out: datetime) -> datetime:
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> UserOut:
-    """Validate the Bearer JWT and load either a stay-bound guest or a staff/manager user."""
+    """Validate the Bearer JWT and bind hotel_id strictly from the signed token."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthorized()
 
@@ -50,25 +52,33 @@ async def get_current_user(
         raise _unauthorized("Invalid or expired token") from exc
 
     db = db_manager.get_database()
+    token_hotel_id = payload.get("hotel_id")
+    support_view = bool(payload.get("support_view", False))
 
     stay_id = payload.get("stay_id")
     if isinstance(stay_id, str):
+        if not isinstance(token_hotel_id, str) or not token_hotel_id:
+            raise _unauthorized("Invalid stay token")
+        hotel_doc = await get_hotel_by_id(db, token_hotel_id)
+        if hotel_doc is None or hotel_doc.get("status") != "active":
+            raise _unauthorized("Hotel access is unavailable")
         try:
             res_oid = ObjectId(stay_id)
         except InvalidId as exc:
             raise _unauthorized("Invalid stay token") from exc
 
-        res_doc = await db["reservations"].find_one({"_id": res_oid})
+        tdb = tenant_db(db, token_hotel_id)
+        res_doc = await tdb["reservations"].find_one({"_id": res_oid})
         if res_doc is None:
             raise _unauthorized("Stay not found")
         if res_doc.get("stay_nonce") != payload.get("stay_nonce"):
             raise _unauthorized("Stay session expired")
         if res_doc.get("status") not in ACTIVE_STAY_STATUSES:
             raise _unauthorized("Stay is not active")
-
         if datetime.now(UTC) > compute_stay_expiry(res_doc["check_out"]):
             raise _unauthorized("Stay access has expired")
 
+        current_hotel_id.set(token_hotel_id)
         return UserOut(
             id=str(res_doc["_id"]),
             name=res_doc["guest_name"],
@@ -78,30 +88,58 @@ async def get_current_user(
             room=res_doc["room_number"],
             booking_code=res_doc.get("booking_code"),
             stay_status=res_doc.get("status"),
+            hotel_id=token_hotel_id,
+            hotel_name=hotel_doc["name"],
         )
 
     user_id = payload.get("sub")
     if not isinstance(user_id, str):
         raise _unauthorized("Invalid token payload")
 
-    try:
-        object_id = ObjectId(user_id)
-    except InvalidId as exc:
-        raise _unauthorized("Invalid token subject") from exc
-
-    user_doc = await db["users"].find_one({"_id": object_id})
+    user_doc = await find_user_by_id(db, user_id)
     if user_doc is None:
         raise _unauthorized("User not found")
     if user_doc.get("active") is False:
         raise _unauthorized("Account is deactivated")
 
+    role = user_doc["role"]
+    if role == "super_admin" and not support_view:
+        current_hotel_id.set(None)
+        return UserOut(
+            id=str(user_doc["_id"]),
+            name=user_doc["name"],
+            email=user_doc["email"],
+            role="super_admin",
+            department=None,
+            must_change_password=bool(user_doc.get("must_change_password", False)),
+            hotel_id=None,
+            hotel_name=None,
+            support_view=False,
+        )
+
+    effective_hotel_id = token_hotel_id if support_view else user_doc.get("hotel_id")
+    if (
+        not isinstance(token_hotel_id, str)
+        or not token_hotel_id
+        or effective_hotel_id != token_hotel_id
+    ):
+        raise _unauthorized("Invalid hotel session")
+
+    hotel_doc = await get_hotel_by_id(db, token_hotel_id)
+    if hotel_doc is None or hotel_doc.get("status") != "active":
+        raise _unauthorized("Hotel access is suspended")
+
+    current_hotel_id.set(token_hotel_id)
     return UserOut(
         id=str(user_doc["_id"]),
         name=user_doc["name"],
         email=user_doc["email"],
-        role=user_doc["role"],
-        department=user_doc.get("department"),
-        must_change_password=bool(user_doc.get("must_change_password", False)),
+        role="manager" if support_view else role,
+        department=None if support_view else user_doc.get("department"),
+        must_change_password=False if support_view else bool(user_doc.get("must_change_password", False)),
+        hotel_id=token_hotel_id,
+        hotel_name=hotel_doc["name"],
+        support_view=support_view,
     )
 
 
@@ -119,3 +157,22 @@ def require_role(*allowed_roles: Role) -> Callable[..., UserOut]:
         return current_user
 
     return role_checker
+
+
+def get_user_tenant_db(current_user: UserOut) -> TenantDatabase:
+    """Return a TenantDatabase bound strictly to the authenticated user's JWT hotel_id."""
+    if not current_user.hotel_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No hotel context bound to session",
+        )
+    return tenant_db(db_manager.get_database(), current_user.hotel_id)
+
+
+def ensure_not_support_view(current_user: UserOut) -> None:
+    """Reject mutations when operating in read-only super_admin support view."""
+    if current_user.support_view:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Support view is read-only",
+        )

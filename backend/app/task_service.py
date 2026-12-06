@@ -110,9 +110,11 @@ async def get_staff_for_user(db: AsyncDatabase, user: UserOut) -> dict[str, Any]
     return staff_doc
 
 
-async def get_sla_scale(db: AsyncDatabase) -> float:
-    """Read sla_scale from the settings collection, defaulting to 1.0."""
-    doc = await db["settings"].find_one({"_id": "app_settings"})
+async def get_sla_scale(db: Any) -> float:
+    """Read sla_scale from the tenant settings collection, defaulting to 1.0."""
+    doc = await db["settings"].find_one({"key": "app_settings"})
+    if doc is None:
+        doc = await db["settings"].find_one({"_id": "app_settings"})
     if doc and isinstance(doc.get("sla_scale"), (int, float)):
         return float(doc["sla_scale"])
     return 1.0

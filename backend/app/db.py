@@ -5,6 +5,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from app.config import get_settings
+from app.platform import ensure_all_indexes
 
 
 class DatabaseManager:
@@ -44,7 +45,7 @@ class DatabaseManager:
             return
         try:
             db = self.get_database()
-            await db["users"].create_index("email", unique=True)
+            await ensure_all_indexes(db)
         except PyMongoError:
             # Allow startup even if Atlas is temporarily unreachable; /health reports status.
             return

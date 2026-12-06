@@ -7,8 +7,7 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.agent import run_guest_agent
-from app.db import db_manager
-from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, require_role
+from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_user_tenant_db, require_role
 from app.safety import redact_pii
 from app.schemas import (
     GuestChatRequest,
@@ -90,7 +89,7 @@ async def create_guest_request(
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Create a task from a guest's free-text request using their in-house room."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
         raise HTTPException(
@@ -120,7 +119,7 @@ async def create_guest_request(
 @router.get("/requests")
 async def list_guest_requests(current_user: GuestUser) -> list[dict[str, Any]]:
     """List only the logged-in guest's own requests."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     cursor = db["tasks"].find({"guest_id": current_user.id}).sort("created_at", -1)
     return [serialize_task(doc) async for doc in cursor]
 
@@ -131,7 +130,7 @@ async def guest_confirm_request(
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Confirm that a completed guest request was resolved."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     return await confirm_guest_task(
         db,
         task_id=task_id,
@@ -147,7 +146,7 @@ async def guest_report_issue(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Reopen a completed guest request when the guest reports it was not resolved."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     note = payload.note if payload else None
     task = await report_guest_issue(
         db,
@@ -175,7 +174,7 @@ async def post_guest_chat(
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Send a chat message to Tamam Agent v1 and return the reply and created tasks."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
         raise HTTPException(
@@ -247,7 +246,7 @@ async def post_guest_chat(
 @router.get("/chat")
 async def get_guest_chat_history(current_user: GuestUser) -> list[dict[str, Any]]:
     """Return the logged-in guest's own chat history chronologically."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     cursor = db["chat_messages"].find({"guest_id": current_user.id}).sort("created_at", 1)
     return [_serialize_chat_message(doc) async for doc in cursor]
 
@@ -255,7 +254,7 @@ async def get_guest_chat_history(current_user: GuestUser) -> list[dict[str, Any]
 @router.get("/language")
 async def get_guest_language(current_user: GuestUser) -> dict[str, str]:
     """Return the logged-in guest's current reply_language."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     reply_language = await _resolve_reply_language(db, current_user)
     return {"reply_language": reply_language}
 
@@ -266,7 +265,7 @@ async def update_guest_language(
     current_user: GuestUser,
 ) -> dict[str, str]:
     """Persist the logged-in guest's chosen reply_language."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     await db["reservations"].update_one(
         {"_id": ObjectId(current_user.id)},
         {"$set": {"reply_language": payload.reply_language}},

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     jwt_expire_hours: int = 8
     seed_password: str = ""
+    superadmin_email: str = ""
+    superadmin_password: str = ""
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_ENV_FILE,

@@ -5,7 +5,7 @@ import secrets
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
-from pymongo.asynchronous.database import AsyncDatabase
+from app.tenant import TenantDatabase
 
 HOTEL_NAME = "Al Noor Grand Dubai"
 SANDBOX_SEED = 20261204
@@ -409,36 +409,8 @@ def _generate_inventory() -> list[dict[str, Any]]:
     ]
 
 
-async def _ensure_sandbox_indexes(db: AsyncDatabase) -> None:
-    """Create indexes for all sandbox collections."""
-    await db["rooms"].create_index("number", unique=True)
-    await db["rooms"].create_index([("floor", 1), ("status", 1)])
-    await db["guests"].create_index("email", unique=True)
-    await db["reservations"].create_index([("room_number", 1), ("check_in", 1), ("check_out", 1)])
-    await db["reservations"].create_index("status")
-    await db["staff"].create_index("email", unique=True)
-    await db["staff"].create_index("department")
-    await db["shifts"].create_index([("date", 1), ("shift", 1), ("department", 1)])
-    await db["restaurants"].create_index("slug", unique=True)
-    await db["slots"].create_index([("restaurant_slug", 1), ("date", 1), ("time", 1)], unique=True)
-    await db["inventory"].create_index("sku", unique=True)
-    await db["tasks"].create_index([("status", 1), ("department", 1), ("created_at", -1)])
-    await db["tasks"].create_index("assigned_to")
-    await db["tasks"].create_index("guest_id")
-    await db["audit_events"].create_index([("task_id", 1), ("timestamp", -1)])
-    await db["audit_events"].create_index([("action", 1), ("timestamp", -1)])
-    await db["chat_messages"].create_index([("guest_id", 1), ("created_at", 1)])
-    await db["agent_runs"].create_index([("created_at", -1)])
-    await db["agent_runs"].create_index("guest_id")
-    await db["approvals"].create_index([("status", 1), ("created_at", -1)])
-    await db["security_events"].create_index([("created_at", -1)])
-    await db["alerts"].create_index([("acknowledged", 1), ("created_at", -1)])
-    await db["translations"].create_index([("task_id", 1), ("created_at", -1)])
-    await db["reservations"].create_index("booking_code", unique=True, sparse=True)
-
-
-async def reset_sandbox_data(db: AsyncDatabase) -> dict[str, Any]:
-    """Wipe and deterministically recreate all sandbox collections without touching users."""
+async def reset_sandbox_data(db: TenantDatabase, hotel_name: str = HOTEL_NAME) -> dict[str, Any]:
+    """Wipe and deterministically recreate all sandbox collections for one hotel without touching users."""
     rng = random.Random(SANDBOX_SEED)
     now = datetime.now(UTC)
 
@@ -484,20 +456,19 @@ async def reset_sandbox_data(db: AsyncDatabase) -> dict[str, Any]:
     await db["security_events"].delete_many({})
     await db["alerts"].delete_many({})
     await db["translations"].delete_many({})
-
-    await _ensure_sandbox_indexes(db)
+    await db["staff_notifications"].delete_many({})
 
     last_reset = now.isoformat()
     await db["settings"].update_one(
-        {"_id": "app_settings"},
-        {"$set": {"sla_scale": 1.0}},
+        {"key": "app_settings"},
+        {"$set": {"key": "app_settings", "sla_scale": 1.0}},
         upsert=True,
     )
     await db["sandbox_meta"].update_one(
-        {"_id": "sandbox"},
-        {"$set": {"hotel_name": HOTEL_NAME, "last_reset": last_reset}},
+        {"key": "sandbox"},
+        {"$set": {"key": "sandbox", "hotel_name": hotel_name, "last_reset": last_reset}},
         upsert=True,
     )
 
     counts = {name: len(payloads[name]) for name in SANDBOX_COLLECTIONS}
-    return {"hotel_name": HOTEL_NAME, "last_reset": last_reset, "counts": counts}
+    return {"hotel_name": hotel_name, "last_reset": last_reset, "counts": counts}

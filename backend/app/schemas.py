@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
-Role = Literal["guest", "staff", "manager"]
+Role = Literal["super_admin", "guest", "staff", "manager"]
 Department = Literal["front_desk", "housekeeping", "engineering", "fnb", "security"]
 ReplyLanguage = Literal["en", "ar", "hi", "ru"]
 TaskPriority = Literal["low", "normal", "high", "urgent"]
@@ -43,6 +43,9 @@ class UserOut(BaseModel):
     booking_code: str | None = None
     stay_status: str | None = None
     must_change_password: bool = False
+    hotel_id: str | None = None
+    hotel_name: str | None = None
+    support_view: bool = False
 
 
 class TaskCreate(BaseModel):
@@ -122,7 +125,8 @@ class EvalRunRequest(BaseModel):
 class DemoLoginRequest(BaseModel):
     """Payload for POST /auth/demo-login."""
 
-    role: Role
+    role: Literal["guest", "staff", "manager"]
+    hotel_slug: str | None = Field(default=None, max_length=100)
 
 
 class StayLoginRequest(BaseModel):
@@ -131,6 +135,7 @@ class StayLoginRequest(BaseModel):
     booking_code: str | None = Field(default=None, max_length=32)
     last_name: str | None = Field(default=None, max_length=80)
     token: str | None = Field(default=None, max_length=256)
+    hotel_slug: str | None = Field(default=None, max_length=100)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -183,6 +188,46 @@ class StaffAvailabilityActionRequest(BaseModel):
     """Payload for POST /staff/availability."""
 
     action: Literal["start_shift", "break", "end_shift"]
+
+
+class HotelCreateRequest(BaseModel):
+    """Payload for POST /platform/hotels."""
+
+    name: str = Field(min_length=2, max_length=120)
+    slug: str | None = Field(default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    city: str = Field(default="", max_length=80)
+    country: str = Field(default="", max_length=80)
+    timezone: str = Field(default="Asia/Dubai", min_length=2, max_length=64)
+    currency: str = Field(default="AED", min_length=3, max_length=8)
+    languages: list[str] = Field(default_factory=lambda: ["en", "ar", "hi", "ru"])
+
+
+class HotelLocationUpdateRequest(BaseModel):
+    """Payload for PATCH /manager/hotel-location."""
+
+    timezone: str | None = Field(default=None, min_length=2, max_length=64)
+    city: str | None = Field(default=None, max_length=80)
+    country: str | None = Field(default=None, max_length=80)
+
+
+class HotelUpdateRequest(BaseModel):
+    """Payload for PATCH /platform/hotels/{hotel_id}."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    city: str | None = Field(default=None, min_length=2, max_length=80)
+    country: str | None = Field(default=None, min_length=2, max_length=80)
+    timezone: str | None = Field(default=None, min_length=2, max_length=64)
+    currency: str | None = Field(default=None, min_length=3, max_length=8)
+    languages: list[str] | None = None
+
+
+class ManagerCreateRequest(BaseModel):
+    """Payload for POST /platform/hotels/{hotel_id}/managers."""
+
+    name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    access_mode: Literal["temp_password", "invite_link"] = "temp_password"
+    temp_password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class TaskAssign(BaseModel):

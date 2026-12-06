@@ -5,8 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.db import db_manager
-from app.dependencies import require_role
+from app.dependencies import ensure_not_support_view, get_user_tenant_db, require_role
 from app.notifications import notify_staff
 from app.schemas import Department, TaskActionNote, TaskAssign, TaskCreate, TaskStatus, UserOut
 from app.task_service import (
@@ -52,7 +51,8 @@ async def create_task(
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Create a manual task (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     return await create_task_record(
         db,
         title=payload.title,
@@ -76,7 +76,7 @@ async def list_tasks(
     department: Department | None = Query(None),
 ) -> list[dict[str, Any]]:
     """List tasks (managers see all with optional filters; staff see only their own)."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     query: dict[str, Any] = {}
 
     if current_user.role == "staff":
@@ -97,7 +97,7 @@ async def list_tasks(
 @router.get("/{task_id}")
 async def get_task(task_id: str, current_user: StaffOrManagerUser) -> dict[str, Any]:
     """Fetch a single task by ID (staff may only view tasks assigned to them)."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     oid = parse_object_id(task_id, "Task")
     doc = await db["tasks"].find_one({"_id": oid})
     if doc is None:
@@ -121,7 +121,8 @@ async def assign_task(
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Assign a task to a staff member (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     staff_oid = parse_object_id(payload.staff_id, "Staff")
 
@@ -192,7 +193,8 @@ async def acknowledge_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Acknowledge an assigned task (assigned staff or manager on behalf)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -257,7 +259,8 @@ async def complete_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Complete an acknowledged task (assigned staff or manager on behalf)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -335,7 +338,8 @@ async def cancel_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Cancel an active task (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -371,7 +375,8 @@ async def reopen_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Reopen a completed task back to assigned status (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:

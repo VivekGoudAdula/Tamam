@@ -3,20 +3,16 @@ import {
   BellRing,
   CheckCircle2,
   Clock,
-  MessageSquare,
   RefreshCw,
-  Shield,
   Sparkles,
-  User,
   UtensilsCrossed,
   Wrench,
 } from "lucide-react";
 import { Suspense, lazy, useEffect, useState, type MouseEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Button, Modal } from "../components/ui";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { ApiError } from "../lib/api";
-import { getHomePathForRole, type Role } from "../types/auth";
+import { getHomePathForRole } from "../types/auth";
 
 const LandingSections = lazy(() => import("../components/landing/LandingSections"));
 
@@ -120,16 +116,15 @@ const LANGUAGES = [
  * scripted story illustration, language marquee, and demo role picker.
  */
 export function LandingPage() {
-  const { user, demoLogin } = useAuth();
+  const { slug } = useParams<{ slug?: string }>();
+  const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [demoOpen, setDemoOpen] = useState(false);
-  const [demoLoadingRole, setDemoLoadingRole] = useState<Role | null>(null);
-  const [demoError, setDemoError] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [spotlight, setSpotlight] = useState({ x: 50, y: 35 });
   const [storyStep, setStoryStep] = useState(0);
   const [storyPaused, setStoryPaused] = useState(false);
+  const loginPath = slug ? `/h/${slug}/login` : "/login";
 
   useEffect(() => {
     function onScroll() {
@@ -159,24 +154,6 @@ export function LandingPage() {
     const x = Math.round(((e.clientX - rect.left) / rect.width) * 100);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
     setSpotlight({ x, y });
-  }
-
-  async function handleDemoRole(role: Role) {
-    setDemoLoadingRole(role);
-    setDemoError(null);
-    try {
-      const loggedIn = await demoLogin(role);
-      setDemoOpen(false);
-      navigate(getHomePathForRole(loggedIn.role));
-    } catch (err) {
-      setDemoError(
-        err instanceof ApiError
-          ? err.message
-          : "Demo login is unavailable. Please sign in manually.",
-      );
-    } finally {
-      setDemoLoadingRole(null);
-    }
   }
 
   return (
@@ -221,14 +198,9 @@ export function LandingPage() {
               </Link>
             ) : (
               <>
-                <Link to="/login">
-                  <Button variant="ghost" size="sm" className="text-slate-200">
-                    Sign in
-                  </Button>
+                <Link to={loginPath}>
+                  <Button size="sm">Sign in</Button>
                 </Link>
-                <Button size="sm" onClick={() => setDemoOpen(true)}>
-                  Enter live demo
-                </Button>
               </>
             )}
           </div>
@@ -275,7 +247,7 @@ export function LandingPage() {
         <section className="relative z-10 mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-6 pb-24 pt-16 lg:grid-cols-12 lg:pb-28 lg:pt-20">
           <div className="lg:col-span-6">
             <p className="text-xs font-semibold uppercase tracking-[0.22em] text-gold-300">
-              Al Noor Grand Dubai · Operations Agent
+              Tamam · Hotel Operations Agent
             </p>
             <h1 className="mt-4 font-display text-5xl font-semibold leading-[1.02] tracking-tight text-ivory sm:text-6xl lg:text-7xl">
               Every request,{" "}
@@ -321,10 +293,12 @@ export function LandingPage() {
                   </Button>
                 </Link>
               ) : (
-                <Button size="lg" onClick={() => setDemoOpen(true)}>
-                  <span>Enter live demo</span>
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
+                <Link to={loginPath}>
+                  <Button size="lg">
+                    <span>Sign in</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
               )}
               <a href="#how-it-works">
                 <Button variant="secondary" size="lg" className="text-gold-300">
@@ -609,79 +583,8 @@ export function LandingPage() {
           <div className="bg-ivory py-20 text-center text-xs text-muted">Loading details...</div>
         }
       >
-        <LandingSections onOpenDemo={() => setDemoOpen(true)} />
+        <LandingSections onOpenDemo={() => navigate(loginPath)} />
       </Suspense>
-
-      <Modal
-        open={demoOpen}
-        onClose={() => setDemoOpen(false)}
-        title="Enter live demo"
-        subtitle="Choose a role at Al Noor Grand Dubai (synthetic sandbox data)."
-      >
-        <div className="space-y-3">
-          {(
-            [
-              {
-                role: "guest" as Role,
-                title: "Guest",
-                desc: "Chat in any language, check dining/stock, confirm resolution.",
-                icon: MessageSquare,
-              },
-              {
-                role: "staff" as Role,
-                title: "Staff",
-                desc: "Receive auto-translated tasks and update progress.",
-                icon: Wrench,
-              },
-              {
-                role: "manager" as Role,
-                title: "Manager",
-                desc: "Live overview, approvals, recovery, audit trail, ROI, scorecard.",
-                icon: Shield,
-              },
-            ] as const
-          ).map((opt) => {
-            const Icon = opt.icon;
-            return (
-              <button
-                key={opt.role}
-                type="button"
-                disabled={demoLoadingRole !== null}
-                onClick={() => void handleDemoRole(opt.role)}
-                className="flex min-h-[44px] w-full items-center gap-3.5 rounded-xl border border-gold-500/25 bg-navy-950/70 p-3.5 text-left transition hover:border-gold-500 hover:bg-navy-800 disabled:opacity-50"
-              >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gold-500/30 bg-navy-900 text-gold-300">
-                  <Icon className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-ivory">
-                    {demoLoadingRole === opt.role ? `Signing in as ${opt.title}...` : opt.title}
-                  </div>
-                  <div className="text-xs text-slate-400">{opt.desc}</div>
-                </div>
-                <ArrowRight className="h-4 w-4 text-gold-300" />
-              </button>
-            );
-          })}
-
-          {demoError && (
-            <p className="rounded-xl border border-danger/40 bg-danger/15 px-3 py-2 text-xs text-rose-200">
-              {demoError}
-            </p>
-          )}
-
-          <div className="pt-2 text-center">
-            <Link
-              to="/login"
-              onClick={() => setDemoOpen(false)}
-              className="inline-flex items-center gap-1.5 text-xs text-gold-300 hover:underline"
-            >
-              <User className="h-3.5 w-3.5" />
-              <span>Or sign in with email &amp; password</span>
-            </Link>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 }

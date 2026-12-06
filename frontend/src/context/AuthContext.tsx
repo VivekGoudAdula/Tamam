@@ -13,6 +13,7 @@ interface StayLoginParams {
   bookingCode?: string;
   lastName?: string;
   token?: string;
+  hotelSlug?: string;
 }
 
 interface AuthContextValue {
@@ -22,14 +23,16 @@ interface AuthContextValue {
   stayLogin: (params: StayLoginParams) => Promise<User>;
   acceptInvite: (token: string, password: string) => Promise<User>;
   changePassword: (currentPassword: string | null, newPassword: string) => Promise<User>;
-  demoLogin: (role: Role) => Promise<User>;
+  demoLogin: (role: Exclude<Role, "super_admin">, hotelSlug?: string) => Promise<User>;
+  switchSessionToken: (token: string) => Promise<User>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+const PLATFORM_RETURN_KEY = "tamam_platform_return_token";
 
 /**
- * Provides authentication state, session restoration, and 401 handling.
+ * Provides authentication state, session restoration, support-view switching, and 401 handling.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -37,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
 
   const logout = useCallback(() => {
+    window.sessionStorage.removeItem(PLATFORM_RETURN_KEY);
     clearStoredToken();
     setUser(null);
     navigate("/login", { replace: true });
@@ -91,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         booking_code: params.bookingCode,
         last_name: params.lastName,
         token: params.token,
+        hotel_slug: params.hotelSlug,
       }),
       skipAuthRedirect: true,
     });
@@ -128,13 +133,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const demoLogin = useCallback(async (role: Role): Promise<User> => {
-    const auth = await apiRequest<LoginResponse>("/auth/demo-login", {
-      method: "POST",
-      body: JSON.stringify({ role }),
-      skipAuthRedirect: true,
-    });
-    setStoredToken(auth.access_token);
+  const demoLogin = useCallback(
+    async (role: Exclude<Role, "super_admin">, hotelSlug?: string): Promise<User> => {
+      const auth = await apiRequest<LoginResponse>("/auth/demo-login", {
+        method: "POST",
+        body: JSON.stringify({ role, hotel_slug: hotelSlug }),
+        skipAuthRedirect: true,
+      });
+      setStoredToken(auth.access_token);
+      const currentUser = await apiRequest<User>("/auth/me");
+      setUser(currentUser);
+      return currentUser;
+    },
+    [],
+  );
+
+  const switchSessionToken = useCallback(async (nextToken: string): Promise<User> => {
+    const current = getStoredToken();
+    if (current && !window.sessionStorage.getItem(PLATFORM_RETURN_KEY)) {
+      window.sessionStorage.setItem(PLATFORM_RETURN_KEY, current);
+    }
+    setStoredToken(nextToken);
     const currentUser = await apiRequest<User>("/auth/me");
     setUser(currentUser);
     return currentUser;
@@ -142,7 +161,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, stayLogin, acceptInvite, changePassword, demoLogin, logout }}
+      value={{
+        user,
+        loading,
+        login,
+        stayLogin,
+        acceptInvite,
+        changePassword,
+        demoLogin,
+        switchSessionToken,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

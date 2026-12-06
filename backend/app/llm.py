@@ -7,6 +7,9 @@ from typing import Any
 import httpx
 
 from app.config import get_settings
+from app.db import db_manager
+from app.platform import record_usage
+from app.tenant import current_hotel_id
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -78,6 +81,18 @@ async def chat_completion(
                 choice = data["choices"][0]["message"]
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 raise LLMError("Malformed response from LLM provider") from exc
+
+            usage = data.get("usage") or {}
+            try:
+                await record_usage(
+                    db_manager.get_database(),
+                    current_hotel_id.get(),
+                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                    total_tokens=int(usage.get("total_tokens") or 0),
+                )
+            except Exception:
+                pass
 
             return choice
 

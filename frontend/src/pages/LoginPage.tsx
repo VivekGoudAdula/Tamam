@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { Button, Card, Input } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../lib/api";
@@ -11,6 +11,7 @@ type LoginMode = "stay" | "staff";
  * Login page supporting passwordless Guest Stay access and Staff/Manager login.
  */
 export function LoginPage() {
+  const { slug } = useParams<{ slug?: string }>();
   const { user, loading, login, stayLogin } = useAuth();
   const navigate = useNavigate();
 
@@ -35,6 +36,7 @@ export function LoginPage() {
       const loggedInUser = await stayLogin({
         bookingCode: bookingCode.trim(),
         lastName: lastName.trim(),
+        hotelSlug: slug,
       });
       navigate(getHomePathForRole(loggedInUser.role), { replace: true });
     } catch (err) {
@@ -155,7 +157,7 @@ export function LoginPage() {
           <>
             <h1 className="mt-5 font-display text-2xl font-semibold text-ivory">Team sign in</h1>
             <p className="mt-1 text-xs text-slate-300">
-              Staff and manager portal for Al Noor Grand Dubai
+              Staff and manager portal
             </p>
 
             <form onSubmit={(e) => void handleStaffSubmit(e)} className="mt-6 space-y-4">

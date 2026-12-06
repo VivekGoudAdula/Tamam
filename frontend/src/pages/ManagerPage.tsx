@@ -2,41 +2,31 @@ import {
   Activity,
   AlertOctagon,
   Award,
-  Bot,
   Calculator,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  Database,
   FileSearch,
   KeyRound,
-  Languages,
   LogOut,
   Menu,
-  ShieldAlert,
-  Sliders,
   UserCheck,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { AgentRunsTab } from "../components/manager/AgentRunsTab";
+import { Link, useNavigate } from "react-router-dom";
 import { AlertsTab } from "../components/manager/AlertsTab";
 import { ApprovalsTab } from "../components/manager/ApprovalsTab";
 import { AuditLogTab } from "../components/manager/AuditLogTab";
-import { DemoControlsTab } from "../components/manager/DemoControlsTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
 import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
-import { SandboxDataTab } from "../components/manager/SandboxDataTab";
 import { ScorecardTab } from "../components/manager/ScorecardTab";
-import { SecurityTab } from "../components/manager/SecurityTab";
 import { StayAccessTab } from "../components/manager/StayAccessTab";
 import { TaskBoardTab } from "../components/manager/TaskBoardTab";
 import { TeamTab } from "../components/manager/TeamTab";
-import { TranslationsTab } from "../components/manager/TranslationsTab";
-import { Badge, Button } from "../components/ui";
+import { Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { apiRequest } from "../lib/api";
 
@@ -47,14 +37,9 @@ type ManagerTab =
   | "team"
   | "approvals"
   | "alerts"
-  | "agent-runs"
-  | "translations"
-  | "security"
   | "scorecard"
   | "roi"
-  | "audit"
-  | "sandbox"
-  | "demo";
+  | "audit";
 
 interface AlertItem {
   id: string;
@@ -77,7 +62,8 @@ function formatDubaiClock(): string {
  * Manager application shell with collapsible sidebar, mobile bottom sheet, and Dubai top bar.
  */
 export function ManagerPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, switchSessionToken } = useAuth();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<ManagerTab>("overview");
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -107,9 +93,86 @@ export function ManagerPage() {
     return () => window.clearInterval(timer);
   }, [pollStatus]);
 
+  useEffect(() => {
+    if (!user || user.support_view || !user.hotel_id) return;
+    const syncKey = `tamam_loc_synced_${user.hotel_id}`;
+    if (window.sessionStorage.getItem(syncKey)) return;
+    window.sessionStorage.setItem(syncKey, "1");
+
+    const detectedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    const syncLocation = async (payload: {
+      timezone?: string;
+      city?: string;
+      country?: string;
+    }) => {
+      try {
+        await apiRequest("/manager/hotel-location", {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        // Non-blocking background location sync.
+      }
+    };
+
+    if (detectedTimezone) {
+      void syncLocation({ timezone: detectedTimezone });
+    }
+
+    if ("geolocation" in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const { latitude, longitude } = pos.coords;
+            const res = await fetch(
+              `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`,
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              address?: {
+                city?: string;
+                town?: string;
+                village?: string;
+                state?: string;
+                country?: string;
+              };
+            };
+            const city =
+              data.address?.city || data.address?.town || data.address?.village || data.address?.state;
+            const country = data.address?.country;
+            if (city || country) {
+              await syncLocation({
+                timezone: detectedTimezone,
+                city,
+                country,
+              });
+            }
+          } catch {
+            // Ignore reverse-geocode errors when offline.
+          }
+        },
+        () => {
+          // Permission denied or unavailable; browser timezone already synced.
+        },
+        { timeout: 8000, maximumAge: 3600000 },
+      );
+    }
+  }, [user]);
+
   async function handleAcknowledgeAlert(alertId: string) {
     await apiRequest(`/manager/alerts/${alertId}/acknowledge`, { method: "POST" });
     await pollStatus();
+  }
+
+  async function handleExitSupportView() {
+    const returnToken = window.sessionStorage.getItem("tamam_platform_return_token");
+    if (returnToken) {
+      window.sessionStorage.removeItem("tamam_platform_return_token");
+      await switchSessionToken(returnToken);
+      navigate("/platform");
+    } else {
+      logout();
+    }
   }
 
   const navGroups: {
@@ -134,26 +197,11 @@ export function ManagerPage() {
       ],
     },
     {
-      label: "Intelligence",
-      items: [
-        { key: "agent-runs" as const, label: "Agent runs", icon: Bot },
-        { key: "translations" as const, label: "Translations", icon: Languages },
-        { key: "security" as const, label: "Security", icon: ShieldAlert },
-      ],
-    },
-    {
       label: "Proof",
       items: [
         { key: "scorecard" as const, label: "Scorecard", icon: Award },
         { key: "roi" as const, label: "ROI", icon: Calculator },
         { key: "audit" as const, label: "Audit trail", icon: FileSearch },
-      ],
-    },
-    {
-      label: "Admin",
-      items: [
-        { key: "sandbox" as const, label: "Sandbox data", icon: Database },
-        { key: "demo" as const, label: "Demo controls", icon: Sliders },
       ],
     },
   ];
@@ -251,9 +299,8 @@ export function ManagerPage() {
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-display text-lg font-semibold text-navy-950">
-                  Al Noor Grand Dubai
+                  {user?.hotel_name ?? "Hotel Operations"}
                 </span>
-                <Badge tone="gold">Sandbox</Badge>
               </div>
               <p className="text-[11px] text-muted">
                 Dubai time: <span className="font-mono tabular-nums">{dubaiTime}</span> (GST)
@@ -275,6 +322,18 @@ export function ManagerPage() {
 
         <main className="flex-1 p-6 print:p-0">
           <div className="mx-auto max-w-7xl space-y-6">
+            {user?.support_view && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold-500/50 bg-navy-900 px-5 py-3 text-xs text-ivory shadow-royal print:hidden">
+                <div>
+                  <span className="font-semibold text-gold-300">Support View (Read-Only)</span>
+                  {" — "}
+                  Inspecting {user.hotel_name ?? "hotel"} as Platform Super Admin. Actions are logged and writes are disabled.
+                </div>
+                <Button size="sm" onClick={() => void handleExitSupportView()}>
+                  Exit support view
+                </Button>
+              </div>
+            )}
             {alerts.length > 0 && (
               <div className="space-y-2 print:hidden">
                 {alerts.map((alert) => (
@@ -314,14 +373,9 @@ export function ManagerPage() {
                 <ApprovalsTab onPendingCountChange={setPendingApprovals} />
               )}
               {activeTab === "alerts" && <AlertsTab onAlertsChanged={() => void pollStatus()} />}
-              {activeTab === "agent-runs" && <AgentRunsTab />}
-              {activeTab === "translations" && <TranslationsTab />}
-              {activeTab === "security" && <SecurityTab />}
               {activeTab === "scorecard" && <ScorecardTab />}
               {activeTab === "roi" && <RoiCalculatorTab />}
               {activeTab === "audit" && <AuditLogTab />}
-              {activeTab === "sandbox" && <SandboxDataTab />}
-              {activeTab === "demo" && <DemoControlsTab />}
             </div>
           </div>
         </main>

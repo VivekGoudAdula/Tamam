@@ -22,6 +22,7 @@ from app.safety import redact_pii
 from app.sandbox import reset_sandbox_data
 from app.security import create_access_token, hash_password
 from app.task_service import confirm_guest_task, parse_object_id, report_guest_issue, serialize_task
+from app.tenant import TenantDatabase, current_hotel_id
 
 
 def _find_scenarios_path() -> Path:
@@ -369,12 +370,13 @@ def _compute_aggregates(results: list[dict[str, Any]], repeats: int) -> dict[str
 
 
 async def execute_eval_run(
-    db: AsyncDatabase,
+    db: TenantDatabase,
     run_id: str,
     categories: list[str] | None,
     repeats: int,
 ) -> None:
     """Background task executing all selected scenarios and saving incremental results."""
+    token = current_hotel_id.set(db.hotel_id)
     oid = parse_object_id(run_id, "EvalRun")
     results: list[dict[str, Any]] = []
     error_msg: str | None = None
@@ -437,13 +439,15 @@ async def execute_eval_run(
         try:
             await reset_sandbox_data(db)
             await db["settings"].update_one(
-                {"_id": "app_settings"},
-                {"$set": {"sla_scale": 1.0}},
+                {"key": "app_settings"},
+                {"$set": {"key": "app_settings", "sla_scale": 1.0}},
                 upsert=True,
             )
             await db["staff"].update_many({}, {"$set": {"sim_behavior": "off"}})
         except Exception:
             pass
+        finally:
+            current_hotel_id.reset(token)
 
         aggregates = _compute_aggregates(results, repeats)
         await db["eval_runs"].update_one(

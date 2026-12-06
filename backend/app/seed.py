@@ -1,40 +1,26 @@
-"""Idempotent database seed script for Tamam Phase 1 users."""
+"""Idempotent database seed script for platform super_admin."""
 
 import asyncio
+from datetime import UTC, datetime
 
 from app.config import get_settings
 from app.db import DatabaseManager
+from app.platform import (
+    ensure_all_indexes,
+    find_user_by_email,
+    record_platform_audit,
+    update_user_by_id,
+)
 from app.security import hash_password
-
-SEED_USERS = [
-    {
-        "name": "Tariq Hassan",
-        "email": "housekeeping@tamam.hotel",
-        "role": "staff",
-        "department": "housekeeping",
-    },
-    {
-        "name": "Omar Farooq",
-        "email": "engineering@tamam.hotel",
-        "role": "staff",
-        "department": "engineering",
-    },
-    {
-        "name": "Nadia Al Hashimi",
-        "email": "manager@tamam.hotel",
-        "role": "manager",
-        "department": "front_desk",
-    },
-]
 
 
 async def seed_users() -> None:
-    """Create or update the 4 initial Phase 1 user accounts safely."""
+    """Ensure indexes and seed super_admin from SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD."""
     settings = get_settings()
     if not settings.mongodb_uri:
         raise RuntimeError("MONGODB_URI is required to run the seed script.")
-    if not settings.seed_password:
-        raise RuntimeError("SEED_PASSWORD is required to run the seed script.")
+    if not settings.superadmin_email.strip() or not settings.superadmin_password.strip():
+        raise RuntimeError("SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD are required to run the seed script.")
 
     manager = DatabaseManager(
         mongodb_uri=settings.mongodb_uri,
@@ -43,26 +29,44 @@ async def seed_users() -> None:
     manager.connect(timeout_ms=10000)
     try:
         db = manager.get_database()
-        users = db["users"]
-        await users.create_index("email", unique=True)
-        await users.delete_many({"role": "guest", "email": "guest@tamam.hotel"})
+        await ensure_all_indexes(db)
 
-        password_hash = hash_password(settings.seed_password)
-        for user in SEED_USERS:
-            await users.update_one(
-                {"email": user["email"]},
+        sa_email = settings.superadmin_email.strip().lower()
+        sa_hash = hash_password(settings.superadmin_password.strip())
+        existing_sa = await find_user_by_email(db, sa_email)
+        if existing_sa is None:
+            res = await db["users"].insert_one(
                 {
-                    "$set": {
-                        "name": user["name"],
-                        "email": user["email"],
-                        "password_hash": password_hash,
-                        "role": user["role"],
-                        "department": user["department"],
-                    }
-                },
-                upsert=True,
+                    "name": "Platform Super Admin",
+                    "email": sa_email,
+                    "password_hash": sa_hash,
+                    "role": "super_admin",
+                    "department": None,
+                    "hotel_id": None,
+                    "active": True,
+                    "must_change_password": False,
+                    "created_at": datetime.now(UTC),
+                }
             )
-        print(f"Seeded {len(SEED_USERS)} users in database '{settings.db_name}'.")
+            await record_platform_audit(
+                db,
+                actor_id=str(res.inserted_id),
+                actor_email=sa_email,
+                action="platform.superadmin_seeded",
+                note="Seeded super_admin from environment",
+            )
+        else:
+            await update_user_by_id(
+                db,
+                existing_sa["_id"],
+                {
+                    "password_hash": sa_hash,
+                    "role": "super_admin",
+                    "hotel_id": None,
+                    "active": True,
+                },
+            )
+        print(f"Seeded super_admin ({sa_email}) in '{settings.db_name}'.")
     finally:
         await manager.close()
 
