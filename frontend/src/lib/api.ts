@@ -1,4 +1,4 @@
-const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 const TOKEN_STORAGE_KEY = "tamam_access_token";
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -42,7 +42,7 @@ export async function apiRequest<T>(
   const token = getStoredToken();
 
   const requestHeaders = new Headers(headers);
-  if (!requestHeaders.has("Content-Type") && rest.body) {
+  if (!requestHeaders.has("Content-Type") && rest.body && !(rest.body instanceof FormData)) {
     requestHeaders.set("Content-Type", "application/json");
   }
   if (token) {

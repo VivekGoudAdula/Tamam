@@ -2,71 +2,15 @@ import {
   ArrowRight,
   BellRing,
   CheckCircle2,
-  Clock,
   RefreshCw,
-  Sparkles,
-  UtensilsCrossed,
-  Wrench,
 } from "lucide-react";
-import { Suspense, lazy, useEffect, useState, type MouseEvent } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { getHomePathForRole } from "../types/auth";
 
 const LandingSections = lazy(() => import("../components/landing/LandingSections"));
-
-function IslamicGeometricBackdrop() {
-  return (
-    <div
-      aria-hidden="true"
-      className="animate-slow-drift pointer-events-none absolute -inset-12 opacity-[0.07]"
-    >
-      <svg className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <pattern id="tamam-star" width="96" height="96" patternUnits="userSpaceOnUse">
-            <path
-              d="M48 4 L60 36 L92 48 L60 60 L48 92 L36 60 L4 48 L36 36 Z"
-              fill="none"
-              stroke="#C9A24B"
-              strokeWidth="1"
-            />
-            <rect
-              x="20"
-              y="20"
-              width="56"
-              height="56"
-              fill="none"
-              stroke="#C9A24B"
-              strokeWidth="0.75"
-              transform="rotate(45 48 48)"
-            />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#tamam-star)" />
-      </svg>
-    </div>
-  );
-}
-
-function HairlineSkyline() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 1440 110"
-      preserveAspectRatio="none"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-20 w-full opacity-35"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M0 108 H120 V74 H168 V108 H210 V58 H250 V42 H265 V58 H298 V108 H360 V64 H415 V108 H470 V80 H520 V46 H548 V22 L556 6 L564 22 V46 H592 V108 H660 V70 H710 V108 H770 V52 H825 V108 H885 V68 H940 V38 H978 V68 H1015 V108 H1090 V60 H1145 V108 H1210 V48 H1258 V108 H1320 V76 H1380 V108 H1440"
-        stroke="#C9A24B"
-        strokeWidth="1"
-      />
-    </svg>
-  );
-}
 
 const STORY_STEPS = [
   {
@@ -111,6 +55,16 @@ const LANGUAGES = [
   "മലയാളം",
 ];
 
+const TAMAM_WORDS = [
+  { word: "تمام", lang: "ar", isRtl: true },
+  { word: "done", lang: "en", isRtl: false },
+  { word: "हो गया", lang: "hi", isRtl: false },
+  { word: "готово", lang: "ru", isRtl: false },
+  { word: "مکمل", lang: "ur", isRtl: true },
+  { word: "ayos na", lang: "tl", isRtl: false },
+  { word: "ശരിയായി", lang: "ml", isRtl: false },
+] as const;
+
 /**
  * Public landing page for Tamam with royal Gulf hero, glassmorphism mock,
  * scripted story illustration, language marquee, and demo role picker.
@@ -121,18 +75,39 @@ export function LandingPage() {
   const navigate = useNavigate();
 
   const [scrolled, setScrolled] = useState(false);
-  const [spotlight, setSpotlight] = useState({ x: 50, y: 35 });
   const [storyStep, setStoryStep] = useState(0);
   const [storyPaused, setStoryPaused] = useState(false);
+  const [tamamIndex, setTamamIndex] = useState(0);
   const loginPath = slug ? `/h/${slug}/login` : "/login";
+  const currentTamam = TAMAM_WORDS[tamamIndex];
 
   useEffect(() => {
+    let lastY = window.scrollY;
     function onScroll() {
-      setScrolled(window.scrollY > 12);
+      const y = window.scrollY;
+      if (y <= 12) {
+        setScrolled(false);
+      } else if (y > lastY + 4) {
+        setScrolled(true);
+      } else if (y < lastY - 4) {
+        setScrolled(false);
+      }
+      lastY = y;
     }
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const interval = window.setInterval(
+      () => {
+        setTamamIndex((prev) => (prev + 1) % TAMAM_WORDS.length);
+      },
+      reducedMotion ? 4500 : 2200,
+    );
+    return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -149,25 +124,19 @@ export function LandingPage() {
     return () => window.clearInterval(interval);
   }, [storyPaused]);
 
-  function handleHeroMouseMove(e: MouseEvent<HTMLDivElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * 100);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
-    setSpotlight({ x, y });
-  }
-
   return (
     <div className="min-h-screen bg-navy-950 text-ivory">
-      {/* Sticky Nav with Blur on Scroll */}
-      <header
-        className={`sticky top-0 z-40 border-b transition-all duration-200 ${
-          scrolled
-            ? "border-gold-500/30 bg-navy-950/85 backdrop-blur-md shadow-royal"
-            : "border-gold-500/15 bg-navy-950/95"
-        }`}
-      >
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <Link to="/" className="flex items-baseline gap-2.5">
+      {/* Floating Transparent Nav */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-40 overflow-hidden">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-5">
+          <Link
+            to="/"
+            aria-hidden={scrolled}
+            className={`flex items-baseline gap-2.5 drop-shadow-[0_2px_10px_rgba(7,12,24,0.85)] transition-all duration-300 ${scrolled
+              ? "pointer-events-none -translate-x-12 opacity-0"
+              : "pointer-events-auto translate-x-0 opacity-100"
+              }`}
+          >
             <span className="font-display text-2xl font-semibold tracking-tight text-ivory">
               Tamam
             </span>
@@ -176,7 +145,13 @@ export function LandingPage() {
             </span>
           </Link>
 
-          <nav className="hidden items-center gap-6 text-xs font-medium text-slate-300 sm:flex">
+          <nav
+            aria-hidden={scrolled}
+            className={`hidden items-center gap-6 text-xs font-medium text-slate-300 transition-all duration-300 sm:flex ${scrolled
+              ? "pointer-events-none -translate-y-6 opacity-0"
+              : "pointer-events-auto translate-y-0 opacity-100"
+              }`}
+          >
             <a href="#story-demo" className="transition hover:text-gold-300">
               Story
             </a>
@@ -191,220 +166,86 @@ export function LandingPage() {
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div
+            aria-hidden={scrolled}
+            className={`flex items-center gap-2.5 drop-shadow-[0_2px_10px_rgba(7,12,24,0.85)] transition-all duration-300 ${scrolled
+              ? "pointer-events-none translate-x-12 opacity-0"
+              : "pointer-events-auto translate-x-0 opacity-100"
+              }`}
+          >
             {user ? (
               <Link to={getHomePathForRole(user.role)}>
                 <Button size="sm">Open app</Button>
               </Link>
             ) : (
-              <>
-                <Link to={loginPath}>
-                  <Button size="sm">Sign in</Button>
-                </Link>
-              </>
+              <Link to={loginPath}>
+                <Button size="sm">Sign in</Button>
+              </Link>
             )}
           </div>
         </div>
       </header>
 
-      {/* Hero Section */}
+      {/* Hero Section: full-bleed /bg.png behind upper-centered hero content, full viewport height */}
       <div
-        onMouseMove={handleHeroMouseMove}
-        className="relative overflow-hidden border-b border-gold-500/20 bg-navy-950"
+        className="relative flex w-full items-start justify-center overflow-hidden border-b border-gold-500/20 bg-navy-950"
+        style={{ height: "100svh", minHeight: "520px" }}
       >
-        <IslamicGeometricBackdrop />
-
-        {/* Cursor-following soft gold spotlight */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 transition-opacity duration-300"
-          style={{
-            background: `radial-gradient(520px circle at ${spotlight.x}% ${spotlight.y}%, rgba(201, 162, 75, 0.14), transparent 65%)`,
-          }}
+        <img
+          src="/bg.png"
+          alt="Tamam luxury hotel skyline"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-auto max-h-full w-full object-contain object-bottom"
         />
 
-        {/* Fine film-grain overlay */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-[0.035]"
-          style={{
-            backgroundImage:
-              "url(\"data:image/svg+xml,%3Csvg viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")",
-          }}
-        />
+        <section className="relative z-10 mx-auto flex w-full max-w-6xl flex-col items-center justify-center px-6 pt-[clamp(6rem,22vh,13rem)] text-center">
+          <p className="text-[clamp(10px,1vw,12px)] font-semibold uppercase tracking-[0.22em] text-gold-300">
+            Your hotel operations agent
+          </p>
+          <h1 className="mt-0.5 font-display text-[clamp(2.25rem,5.4vw,5.25rem)] font-semibold leading-[1.15] tracking-tight text-ivory">
+            Every request,{" "}
+            <span
+              key={currentTamam.lang}
+              lang={currentTamam.lang}
+              style={{
+                backgroundImage: "linear-gradient(90deg, #E4CB8A 0%, #C9A24B 50%, #E4CB8A 100%)",
+                WebkitBackgroundClip: "text",
+                color: "transparent",
+              }}
+              className={`inline-block animate-slide-in px-1 py-2 -my-2 leading-[1.25] bg-gradient-to-r from-gold-300 via-gold-500 to-gold-300 bg-clip-text text-transparent ${currentTamam.isRtl ? "font-arabic" : ""
+                } ${currentTamam.lang === "ml" ? "text-[0.62em]" : ""}`}
+            >
+              {currentTamam.word}
+            </span>
+            <span className="text-gold-400">.</span>
+          </h1>
+          <p className="mt-3 max-w-[54ch] text-[clamp(13px,1.2vw,16px)] leading-relaxed text-slate-300">
+            The AI operations agent for hotels. It doesn&apos;t just take a request. It follows
+            it across departments and languages until it&apos;s done.
+          </p>
 
-        {/* Large faint تمام watermark */}
-        <div
-          aria-hidden="true"
-          lang="ar"
-          dir="rtl"
-          style={{ color: "#E4CB8A", opacity: 0.045 }}
-          className="pointer-events-none absolute inset-x-0 top-6 z-0 flex select-none justify-center font-arabic text-[13rem] leading-none sm:text-[19rem]"
-        >
-          تمام
-        </div>
-
-        <section className="relative z-10 mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-6 pb-24 pt-16 lg:grid-cols-12 lg:pb-28 lg:pt-20">
-          <div className="lg:col-span-6">
-            <p className="text-xs font-semibold uppercase tracking-[0.22em] text-gold-300">
-              Tamam · Hotel Operations Agent
-            </p>
-            <h1 className="mt-4 font-display text-5xl font-semibold leading-[1.02] tracking-tight text-ivory sm:text-6xl lg:text-7xl">
-              Every request,{" "}
-              <span
-                style={{
-                  backgroundImage: "linear-gradient(90deg, #E4CB8A 0%, #C9A24B 50%, #E4CB8A 100%)",
-                  WebkitBackgroundClip: "text",
-                  color: "transparent",
-                }}
-                className="bg-gradient-to-r from-gold-300 via-gold-500 to-gold-300 bg-clip-text text-transparent"
-              >
-                tamam.
-              </span>
-            </h1>
-            <p className="mt-5 max-w-[60ch] text-base leading-relaxed text-slate-300">
-              The AI operations agent for hotels. It doesn&apos;t just take a request. It follows
-              it across departments and languages until it&apos;s done.
-            </p>
-
-            {/* Staggered floating capability chips */}
-            <div className="mt-6 flex flex-wrap gap-2">
-              {[
-                { label: "7 languages", delay: "0ms" },
-                { label: "Live SLA recovery", delay: "90ms" },
-                { label: "Zero unsafe actions", delay: "180ms" },
-              ].map((chip) => (
-                <span
-                  key={chip.label}
-                  style={{ animationDelay: chip.delay }}
-                  className="animate-slide-in rounded-full border border-gold-500/30 bg-navy-900/70 px-3 py-1 text-xs font-medium text-gold-300 backdrop-blur"
-                >
-                  {chip.label}
-                </span>
-              ))}
-            </div>
-
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              {user ? (
-                <Link to={getHomePathForRole(user.role)}>
-                  <Button size="lg">
-                    <span>Open app</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                </Link>
-              ) : (
-                <Link to={loginPath}>
-                  <Button size="lg">
-                    <span>Sign in</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                </Link>
-              )}
-              <a href="#how-it-works">
-                <Button variant="secondary" size="lg" className="text-gold-300">
-                  See how it works
+          <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+            {user ? (
+              <Link to={getHomePathForRole(user.role)}>
+                <Button size="lg">
+                  <span>Open app</span>
+                  <ArrowRight className="h-4 w-4" />
                 </Button>
-              </a>
-            </div>
-          </div>
-
-          {/* Glassmorphism Product Mock */}
-          <div className="lg:col-span-6">
-            <div className="animate-gentle-float rounded-2xl border border-gold-500/35 bg-navy-900/65 p-5 shadow-royal-lg backdrop-blur-md">
-              <div className="flex items-center justify-between border-b border-gold-500/20 pb-3 text-xs text-slate-300">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full border border-gold-500/40 bg-navy-800 text-[11px] font-semibold text-gold-300">
-                    LN
-                  </span>
-                  <div>
-                    <span className="font-semibold text-ivory">Room 412</span>
-                    <span className="mx-1.5 text-slate-500">·</span>
-                    <span className="text-slate-300">Layla N.</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-gold-500/30 bg-navy-950/70 px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-gold-300">
-                    <Clock className="h-3 w-3" />
-                    SLA 03:42
-                  </span>
-                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                    Verified
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-4 flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-gold-500/35 bg-navy-800/90 px-4 py-2.5 text-xs leading-relaxed text-ivory">
-                  &ldquo;AC is weak, need extra towels, and a table for four at 8pm.&rdquo;
-                </div>
-              </div>
-
-              <div className="mt-4 space-y-2.5">
-                {[
-                  {
-                    dept: "Engineering",
-                    icon: Wrench,
-                    initials: "AK",
-                    title: "Inspect AC cooling in Room 412",
-                    lang: "Urdu · High",
-                    status: "Completed",
-                    delay: "60ms",
-                  },
-                  {
-                    dept: "Housekeeping",
-                    icon: Sparkles,
-                    initials: "MS",
-                    title: "Deliver 2 extra bath towels",
-                    lang: "Tagalog · Normal",
-                    status: "Completed",
-                    delay: "140ms",
-                  },
-                  {
-                    dept: "F&B",
-                    icon: UtensilsCrossed,
-                    initials: "FA",
-                    title: "Al Majlis table for 4 at 20:00",
-                    lang: "Arabic · Normal",
-                    status: "Acknowledged",
-                    delay: "220ms",
-                  },
-                ].map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <div
-                      key={item.dept}
-                      style={{ animationDelay: item.delay }}
-                      className="animate-slide-in flex items-center justify-between gap-3 rounded-xl border border-gold-500/20 bg-navy-950/70 px-3.5 py-2.5 text-xs backdrop-blur-sm"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gold-500/25 bg-navy-900 text-gold-300">
-                          <Icon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-ivory">{item.title}</div>
-                          <div className="mt-0.5 text-[11px] text-slate-400">
-                            {item.dept} · {item.lang}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="hidden h-6 w-6 items-center justify-center rounded-full bg-navy-800 text-[10px] font-semibold text-gold-300 sm:inline-flex">
-                          {item.initials}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-gold-300">
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                          {item.status}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+              </Link>
+            ) : (
+              <Link to={loginPath}>
+                <Button size="lg">
+                  <span>Sign in</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            )}
+            <a href="#how-it-works">
+              <Button variant="secondary" size="lg" className="text-gold-300">
+                See how it works
+              </Button>
+            </a>
           </div>
         </section>
-
-        <HairlineSkyline />
       </div>
 
       {/* Language Marquee Strip */}
@@ -450,11 +291,10 @@ export function LandingPage() {
                   key={s.id}
                   type="button"
                   onClick={() => setStoryStep(idx)}
-                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition ${
-                    storyStep === idx
-                      ? "bg-gold-500 text-navy-950"
-                      : "border border-gold-500/20 bg-navy-900 text-slate-300 hover:text-ivory"
-                  }`}
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition ${storyStep === idx
+                    ? "bg-gold-500 text-navy-950"
+                    : "border border-gold-500/20 bg-navy-900 text-slate-300 hover:text-ivory"
+                    }`}
                 >
                   {s.label}
                 </button>
@@ -470,11 +310,10 @@ export function LandingPage() {
             <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
               {/* Guest Arabic Message */}
               <div
-                className={`rounded-xl border p-4 transition duration-200 ${
-                  storyStep === 0
-                    ? "border-gold-500 bg-navy-800/80"
-                    : "border-gold-500/20 bg-navy-950/60"
-                }`}
+                className={`rounded-xl border p-4 transition duration-200 ${storyStep === 0
+                  ? "border-gold-500 bg-navy-800/80"
+                  : "border-gold-500/20 bg-navy-950/60"
+                  }`}
               >
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-300">
                   Guest · Arabic
@@ -490,11 +329,10 @@ export function LandingPage() {
 
               {/* Tasks + Hindi Staff View + Recovery */}
               <div
-                className={`rounded-xl border p-4 transition duration-200 ${
-                  storyStep >= 1 && storyStep <= 4
-                    ? "border-gold-500 bg-navy-800/80"
-                    : "border-gold-500/20 bg-navy-950/60"
-                }`}
+                className={`rounded-xl border p-4 transition duration-200 ${storyStep >= 1 && storyStep <= 4
+                  ? "border-gold-500 bg-navy-800/80"
+                  : "border-gold-500/20 bg-navy-950/60"
+                  }`}
               >
                 <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-gold-300">
                   <span>Operations Queue</span>
@@ -546,11 +384,10 @@ export function LandingPage() {
 
               {/* Guest Verification */}
               <div
-                className={`flex flex-col justify-between rounded-xl border p-4 transition duration-200 ${
-                  storyStep === 5
-                    ? "border-emerald-500/60 bg-emerald-950/30"
-                    : "border-gold-500/20 bg-navy-950/60"
-                }`}
+                className={`flex flex-col justify-between rounded-xl border p-4 transition duration-200 ${storyStep === 5
+                  ? "border-emerald-500/60 bg-emerald-950/30"
+                  : "border-gold-500/20 bg-navy-950/60"
+                  }`}
               >
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-300">
                   Guest Confirmation

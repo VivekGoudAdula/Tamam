@@ -2,6 +2,7 @@ import {
   Activity,
   AlertOctagon,
   Award,
+  Building2,
   Calculator,
   ChevronLeft,
   ChevronRight,
@@ -20,6 +21,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertsTab } from "../components/manager/AlertsTab";
 import { ApprovalsTab } from "../components/manager/ApprovalsTab";
 import { AuditLogTab } from "../components/manager/AuditLogTab";
+import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
 import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
 import { ScorecardTab } from "../components/manager/ScorecardTab";
@@ -35,6 +37,7 @@ type ManagerTab =
   | "board"
   | "stay-access"
   | "team"
+  | "hotel-setup"
   | "approvals"
   | "alerts"
   | "scorecard"
@@ -192,6 +195,7 @@ export function ManagerPage() {
         { key: "board" as const, label: "Task board", icon: ClipboardList },
         { key: "stay-access" as const, label: "Stay access", icon: KeyRound },
         { key: "team" as const, label: "Team", icon: Users },
+        { key: "hotel-setup" as const, label: "Hotel setup", icon: Building2 },
         { key: "approvals" as const, label: "Approvals", icon: UserCheck, badge: pendingApprovals },
         { key: "alerts" as const, label: "Emergency alerts", icon: AlertOctagon, badge: alerts.length, danger: true },
       ],
@@ -218,7 +222,7 @@ export function ManagerPage() {
           collapsed ? "w-16" : "w-60"
         }`}
       >
-        <div className="flex items-center justify-between border-b border-gold-500/20 px-4 py-4">
+        <div className="flex h-16 shrink-0 items-center justify-between border-b border-gold-500/20 px-4">
           {!collapsed && (
             <Link to="/" className="flex items-baseline gap-2">
               <span className="font-display text-2xl font-semibold text-ivory">Tamam</span>
@@ -286,7 +290,7 @@ export function ManagerPage() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-white/95 px-6 py-3.5 backdrop-blur print:hidden">
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-line bg-white/95 px-6 backdrop-blur print:hidden">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -369,6 +373,9 @@ export function ManagerPage() {
               {activeTab === "board" && <TaskBoardTab />}
               {activeTab === "stay-access" && <StayAccessTab />}
               {activeTab === "team" && <TeamTab />}
+              {activeTab === "hotel-setup" && (
+                <HotelSetupTab onOpenTeamTab={() => selectTab("team")} />
+              )}
               {activeTab === "approvals" && (
                 <ApprovalsTab onPendingCountChange={setPendingApprovals} />
               )}

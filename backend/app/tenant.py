@@ -31,6 +31,7 @@ TENANT_COLLECTIONS: frozenset[str] = frozenset(
         "push_subscriptions",
         "staff_notifications",
         "sandbox_meta",
+        "hotel_info",
     }
 )
 
@@ -164,6 +165,68 @@ class TenantDatabase:
         if name not in TENANT_COLLECTIONS:
             raise ValueError(f"Collection '{name}' is not a tenant-scoped collection.")
         return TenantCollection(self._db[name], self.hotel_id)
+
+    def gridfs_bucket(self, bucket_name: str = "room_photos") -> "TenantGridFS":
+        """Return a tenant-scoped GridFS wrapper for binary assets."""
+        return TenantGridFS(self._db, self.hotel_id, bucket_name=bucket_name)
+
+
+class TenantGridFS:
+    """Tenant-scoped AsyncGridFSBucket enforcing hotel_id in file metadata."""
+
+    def __init__(
+        self, db: AsyncDatabase, hotel_id: str, *, bucket_name: str = "room_photos"
+    ) -> None:
+        from gridfs.asynchronous import AsyncGridFSBucket
+
+        self._db = db
+        self._hotel_id = hotel_id
+        self._bucket = AsyncGridFSBucket(db, bucket_name=bucket_name)
+
+    async def upload_bytes(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        content_type: str = "image/webp",
+        metadata: dict[str, Any] | None = None,
+    ) -> str:
+        """Upload bytes into GridFS with hotel_id stamped in metadata."""
+        meta = {**(metadata or {}), "hotel_id": self._hotel_id, "content_type": content_type}
+        file_id = await self._bucket.upload_from_stream(filename, data, metadata=meta)
+        return str(file_id)
+
+    async def download_bytes(self, file_id: str) -> tuple[bytes, str] | None:
+        """Download bytes only if the GridFS file belongs to this hotel_id."""
+        from bson import ObjectId
+        from bson.errors import InvalidId
+
+        try:
+            oid = ObjectId(file_id)
+        except InvalidId:
+            return None
+        grid_out = await self._bucket.open_download_stream(oid)
+        meta = grid_out.metadata or {}
+        if meta.get("hotel_id") != self._hotel_id:
+            return None
+        data = await grid_out.read()
+        return data, str(meta.get("content_type") or "image/webp")
+
+    async def delete(self, file_id: str) -> bool:
+        """Delete a GridFS file only if it belongs to this hotel_id."""
+        from bson import ObjectId
+        from bson.errors import InvalidId
+
+        try:
+            oid = ObjectId(file_id)
+        except InvalidId:
+            return False
+        cursor = self._bucket.find({"_id": oid, "metadata.hotel_id": self._hotel_id})
+        found = await cursor.to_list(length=1)
+        if not found:
+            return False
+        await self._bucket.delete(oid)
+        return True
 
 
 def tenant_db(db: AsyncDatabase | TenantDatabase, hotel_id: str | None = None) -> TenantDatabase:

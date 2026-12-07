@@ -12,12 +12,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.analytics import compute_analytics, get_metric_drilldown
 from app.config import get_settings
 from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, ensure_not_support_view, get_user_tenant_db, require_role
+from app.email_service import build_accept_invite_url, queue_invite_email
 from app.eval_runner import start_eval_run
-from app.platform import update_hotel_location_for_manager
+from app.platform import compute_user_invite_status, update_hotel_location_for_manager
 from app.policy import format_approval_chat_message, serialize_approval
 from app.safety import mask_email, mask_phone, redact_pii
 from app.sandbox import HOTEL_NAME, SANDBOX_COLLECTIONS, reset_sandbox_data
-from app.security import create_stay_qr_token, hash_password
+from app.security import create_stay_qr_token, generate_invite_token
 from app.schemas import (
     ApprovalApproveRequest,
     ApprovalRejectRequest,
@@ -47,6 +48,7 @@ from app.task_service import (
     parse_object_id,
     record_audit_event,
     serialize_audit,
+    set_room_status_audited,
 )
 
 router = APIRouter(prefix="/manager", tags=["manager"])
@@ -75,8 +77,13 @@ def _serialize_doc(doc: dict[str, Any], *, mask_pii: bool = True) -> dict[str, A
 
 @router.post("/sandbox/reset")
 async def reset_sandbox(current_user: ManagerUser) -> dict[str, Any]:
-    """Wipe and deterministically recreate all sandbox hotel collections."""
+    """Wipe and deterministically recreate sample data (sandbox/demo hotel only)."""
     ensure_not_support_view(current_user)
+    if current_user.hotel_slug != "al-noor-grand-dubai":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sample data seeding is only available for the sandbox/demo hotel",
+        )
     db = get_user_tenant_db(current_user)
     result = await reset_sandbox_data(db, hotel_name=current_user.hotel_name or HOTEL_NAME)
     return {"status": "ok", **result}
@@ -697,14 +704,11 @@ async def list_team(current_user: ManagerUser) -> dict[str, Any]:
             current_shift_emails.add(email)
 
     users_by_email: dict[str, dict[str, Any]] = {}
-    async for u in db["users"].find(
-        {"role": "staff"},
-        {"email": 1, "active": 1, "must_change_password": 1, "invite_token": 1},
-    ):
+    async for u in db["users"].find({"role": "staff"}):
         users_by_email[u["email"]] = u
 
     staff_list: list[dict[str, Any]] = []
-    async for doc in db["staff"].find({}).sort([("department", 1), ("name", 1)]):
+    async for doc in db["staff"].find({}).sort([("_id", -1)]):
         sid = str(doc["_id"])
         dept = doc["department"]
         email = doc["email"]
@@ -736,10 +740,14 @@ async def list_team(current_user: ManagerUser) -> dict[str, Any]:
                 "availability": availability,
                 "weekly_shifts": doc.get("weekly_shifts") or {},
                 "one_off_shifts": one_off_by_email.get(email, []),
-                "must_change_password": bool(
-                    user_doc.get("must_change_password", False) if user_doc else False
+                "status": compute_user_invite_status(user_doc) if user_doc else ("active" if doc.get("active", True) else "deactivated"),
+                "invite_sent_at": (
+                    user_doc["invite_sent_at"].isoformat()
+                    if user_doc and isinstance(user_doc.get("invite_sent_at"), datetime)
+                    else None
                 ),
-                "has_pending_invite": bool(user_doc.get("invite_token") if user_doc else False),
+                "email_status": user_doc.get("email_status") if user_doc else None,
+                "email_error": user_doc.get("email_error") if user_doc else None,
             }
         )
 
@@ -762,31 +770,25 @@ async def create_team_member(
         )
 
     now = datetime.now(UTC)
-    temp_password: str | None = None
-    invite_token: str | None = None
-    invite_expires_at: datetime | None = None
-
-    if payload.access_mode == "invite_link":
-        invite_token = secrets.token_urlsafe(24)
-        invite_expires_at = now + timedelta(days=7)
-        password_hash = hash_password(secrets.token_urlsafe(16))
-        must_change = True
-    else:
-        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
-        password_hash = hash_password(temp_password)
-        must_change = True
+    raw_token, token_hash = generate_invite_token()
+    invite_expires_at = now + timedelta(hours=48)
 
     user_res = await db["users"].insert_one(
         {
             "name": payload.name.strip(),
             "email": email,
-            "password_hash": password_hash,
+            "password_hash": None,
             "role": "staff",
             "department": payload.department,
-            "active": True,
-            "must_change_password": must_change,
-            "invite_token": invite_token,
+            "status": "invited",
+            "active": False,
+            "must_change_password": False,
+            "invite_token_hash": token_hash,
+            "invite_purpose": "invite",
             "invite_expires_at": invite_expires_at,
+            "invite_sent_at": now,
+            "email_status": "queued",
+            "email_error": None,
             "created_at": now,
         }
     )
@@ -801,24 +803,41 @@ async def create_team_member(
             "role": payload.role,
             "languages": payload.languages,
             "user_id": user_id,
-            "active": True,
+            "active": False,
             "shift_toggle": None,
             "weekly_shifts": {},
             "sim_behavior": "off",
+            "created_at": now,
         }
     )
     staff_id = str(staff_res.inserted_id)
 
+    email_status = queue_invite_email(
+        user_id=user_id,
+        hotel_id=db.hotel_id,
+        hotel_name=current_user.hotel_name or "Tamam",
+        hotel_slug=None,
+        role=payload.role,
+        to_email=email,
+        recipient_name=payload.name.strip(),
+        token=raw_token,
+        expires_hours=48,
+        purpose="invite",
+    )
+    if email_status == "not_configured":
+        await db["users"].update_one({"_id": user_res.inserted_id}, {"$set": {"email_status": "not_configured"}})
+
+    masked = mask_email(email)
     await record_audit_event(
         db,
         actor_id=current_user.id,
         actor_role=current_user.role,
         actor_type="user",
-        action="team.staff_created",
+        action="invite.created",
         task_id=staff_id,
         status_before=None,
-        status_after="active",
-        note=f"Created {payload.role} {payload.name.strip()} in {payload.department} ({payload.access_mode})",
+        status_after="invited",
+        note=f"Invited {payload.role} {payload.name.strip()} ({masked}) in {payload.department}",
     )
 
     return {
@@ -826,10 +845,13 @@ async def create_team_member(
         "user_id": user_id,
         "name": payload.name.strip(),
         "email": email,
+        "masked_email": masked,
         "department": payload.department,
         "role": payload.role,
-        "temp_password": temp_password,
-        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+        "status": "invited",
+        "invite_url": build_accept_invite_url(raw_token),
+        "invite_sent_at": now.isoformat(),
+        "email_status": email_status,
     }
 
 
@@ -967,7 +989,7 @@ async def deactivate_team_member(
     )
     await db["users"].update_one(
         {"email": staff_doc["email"]},
-        {"$set": {"active": False}},
+        {"$set": {"active": False, "status": "deactivated"}},
     )
 
     reassigned_count = await reassign_tasks_for_deactivated_staff(
@@ -1010,7 +1032,7 @@ async def reactivate_team_member(
     )
     await db["users"].update_one(
         {"email": staff_doc["email"]},
-        {"$set": {"active": True}},
+        {"$set": {"active": True, "status": "active"}},
     )
     await record_audit_event(
         db,
@@ -1026,12 +1048,12 @@ async def reactivate_team_member(
     return {"ok": True}
 
 
-@router.post("/team/{staff_id}/reset-password")
-async def reset_team_member_password(
+@router.post("/team/{staff_id}/resend-invite")
+async def resend_team_member_invite(
     staff_id: str,
     current_user: ManagerUser,
-) -> dict[str, str]:
-    """Generate a new temporary password for a staff member with forced change on next login."""
+) -> dict[str, Any]:
+    """Generate a fresh 48h invite token (invalidating the old one) and resend email."""
     ensure_not_support_view(current_user)
     db = get_user_tenant_db(current_user)
     oid = parse_object_id(staff_id, "Staff")
@@ -1039,44 +1061,135 @@ async def reset_team_member_password(
     if staff_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
 
-    temp_password = f"Tm-{secrets.token_hex(4)}"
-    user_res = await db["users"].update_one(
-        {"email": staff_doc["email"]},
+    user_doc = await db["users"].find_one({"email": staff_doc["email"]})
+    if user_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User account not found")
+
+    now = datetime.now(UTC)
+    last_sent = user_doc.get("invite_sent_at")
+    if isinstance(last_sent, datetime):
+        last_utc = last_sent if last_sent.tzinfo else last_sent.replace(tzinfo=UTC)
+        if (now - last_utc).total_seconds() < 30:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Please wait 30 seconds before resending an invite",
+            )
+
+    raw_token, token_hash = generate_invite_token()
+    await db["users"].update_one(
+        {"_id": user_doc["_id"]},
         {
             "$set": {
-                "password_hash": hash_password(temp_password),
-                "must_change_password": True,
-                "invite_token": None,
-                "invite_expires_at": None,
+                "status": "invited",
+                "active": False,
+                "invite_token_hash": token_hash,
+                "invite_purpose": "invite",
+                "invite_expires_at": now + timedelta(hours=48),
+                "invite_sent_at": now,
+                "email_status": "queued",
+                "email_error": None,
             }
         },
     )
-    if user_res.matched_count == 0:
-        await db["users"].insert_one(
-            {
-                "name": staff_doc["name"],
-                "email": staff_doc["email"],
-                "password_hash": hash_password(temp_password),
-                "role": "staff",
-                "department": staff_doc["department"],
-                "active": staff_doc.get("active", True) is not False,
-                "must_change_password": True,
-                "created_at": datetime.now(UTC),
-            }
-        )
+    email_status = queue_invite_email(
+        user_id=str(user_doc["_id"]),
+        hotel_id=db.hotel_id,
+        hotel_name=current_user.hotel_name or "Tamam",
+        hotel_slug=None,
+        role=staff_doc.get("role", "staff"),
+        to_email=staff_doc["email"],
+        recipient_name=staff_doc["name"],
+        token=raw_token,
+        expires_hours=48,
+        purpose="invite",
+    )
+    if email_status == "not_configured":
+        await db["users"].update_one({"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}})
 
+    masked = mask_email(staff_doc["email"])
     await record_audit_event(
         db,
         actor_id=current_user.id,
         actor_role=current_user.role,
         actor_type="user",
-        action="team.password_reset",
+        action="invite.resent",
         task_id=staff_id,
         status_before=None,
-        status_after="must_change_password",
-        note=f"Reset temporary password for {staff_doc['name']}",
+        status_after="invited",
+        note=f"Resent invite to {staff_doc['name']} ({masked})",
     )
-    return {"temp_password": temp_password}
+    return {
+        "invite_url": build_accept_invite_url(raw_token),
+        "email_status": email_status,
+        "masked_email": masked,
+        "invite_sent_at": now.isoformat(),
+    }
+
+
+@router.post("/team/{staff_id}/reset-password")
+async def reset_team_member_password(
+    staff_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Issue a single-use 1h password reset link for a staff member and email it."""
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
+    oid = parse_object_id(staff_id, "Staff")
+    staff_doc = await db["staff"].find_one({"_id": oid})
+    if staff_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff member not found")
+
+    user_doc = await db["users"].find_one({"email": staff_doc["email"]})
+    if user_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User account not found")
+
+    now = datetime.now(UTC)
+    raw_token, token_hash = generate_invite_token()
+    await db["users"].update_one(
+        {"_id": user_doc["_id"]},
+        {
+            "$set": {
+                "invite_token_hash": token_hash,
+                "invite_purpose": "reset",
+                "invite_expires_at": now + timedelta(hours=1),
+                "invite_sent_at": now,
+                "email_status": "queued",
+                "email_error": None,
+            }
+        },
+    )
+    email_status = queue_invite_email(
+        user_id=str(user_doc["_id"]),
+        hotel_id=db.hotel_id,
+        hotel_name=current_user.hotel_name or "Tamam",
+        hotel_slug=None,
+        role=staff_doc.get("role", "staff"),
+        to_email=staff_doc["email"],
+        recipient_name=staff_doc["name"],
+        token=raw_token,
+        expires_hours=1,
+        purpose="reset",
+    )
+    if email_status == "not_configured":
+        await db["users"].update_one({"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}})
+
+    masked = mask_email(staff_doc["email"])
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="password.reset",
+        task_id=staff_id,
+        status_before=None,
+        status_after="reset_sent",
+        note=f"Issued password reset link for {staff_doc['name']} ({masked})",
+    )
+    return {
+        "invite_url": build_accept_invite_url(raw_token),
+        "email_status": email_status,
+        "masked_email": masked,
+    }
 
 
 @router.get("/eval/runs/{run_id}/progress")
@@ -1109,4 +1222,45 @@ async def sync_hotel_location(
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel not found")
     return {"hotel": updated}
+
+
+@router.post("/reservations/{reservation_id}/checkout")
+async def checkout_reservation(
+    reservation_id: str, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Check out a guest reservation and mark the room dirty (audited)."""
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
+    oid = parse_object_id(reservation_id, "Reservation")
+    res_doc = await db["reservations"].find_one({"_id": oid})
+    if res_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reservation not found")
+
+    prev_status = res_doc.get("status")
+    await db["reservations"].update_one(
+        {"_id": oid},
+        {"$set": {"status": "checked_out", "checked_out_at": datetime.now(UTC)}},
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role="manager",
+        action="stay.checked_out",
+        task_id=reservation_id,
+        status_before=prev_status,
+        status_after="checked_out",
+        note=f"Checked out room {res_doc.get('room_number', '—')}",
+    )
+    if res_doc.get("room_number"):
+        await set_room_status_audited(
+            db,
+            room_number=str(res_doc["room_number"]),
+            new_status="dirty",
+            actor_id=current_user.id,
+            actor_role="manager",
+            actor_type="user",
+            reason="Guest checkout",
+            task_id=reservation_id,
+        )
+    return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
 

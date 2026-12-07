@@ -66,6 +66,8 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["users"].create_index("email", unique=True)
     await db["users"].create_index([("hotel_id", 1), ("role", 1)])
     await db["rooms"].create_index([("hotel_id", 1), ("number", 1)], unique=True)
+    await db["room_types"].create_index([("hotel_id", 1), ("name", 1)], unique=True)
+    await db["hotel_info"].create_index([("hotel_id", 1), ("language", 1)])
     await db["guests"].create_index([("hotel_id", 1), ("email", 1)], unique=True)
     await db["staff"].create_index([("hotel_id", 1), ("email", 1)], unique=True)
     await db["staff"].create_index([("hotel_id", 1), ("department", 1)])
@@ -197,8 +199,31 @@ async def find_user_by_id(db: AsyncDatabase, user_id: str) -> dict[str, Any] | N
 
 
 async def find_user_by_invite_token(db: AsyncDatabase, token: str) -> dict[str, Any] | None:
-    """Look up an invited user by one-time invite token."""
-    return await db["users"].find_one({"invite_token": token.strip()})
+    """Look up an invited/resetting user by hashed single-use token."""
+    from app.security import hash_invite_token
+
+    clean = token.strip()
+    if not clean:
+        return None
+    token_hash = hash_invite_token(clean)
+    return await db["users"].find_one(
+        {"$or": [{"invite_token_hash": token_hash}, {"invite_token": clean}]}
+    )
+
+
+def compute_user_invite_status(user_doc: dict[str, Any]) -> str:
+    """Compute user lifecycle status: invited | active | deactivated | invite_expired."""
+    raw_status = user_doc.get("status")
+    if raw_status == "deactivated" or (user_doc.get("active") is False and raw_status != "invited"):
+        return "deactivated"
+    if raw_status == "invited" or not user_doc.get("password_hash"):
+        expires_at = user_doc.get("invite_expires_at")
+        if isinstance(expires_at, datetime):
+            exp = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+            if exp < datetime.now(UTC):
+                return "invite_expired"
+        return "invited"
+    return "active"
 
 
 async def update_user_by_id(

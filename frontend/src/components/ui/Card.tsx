@@ -11,10 +11,10 @@ interface CardProps extends HTMLAttributes<HTMLDivElement> {
 export function Card({ tone = "light", className = "", children, ...props }: CardProps) {
   const toneClass =
     tone === "dark"
-      ? "bg-navy-900 border-gold-500/20 text-ivory shadow-royal-lg"
+      ? "bg-navy-900/95 border-gold-500/25 text-ivory"
       : "bg-white border-line text-ink shadow-royal";
   return (
-    <div className={`rounded-2xl border p-6 ${toneClass} ${className}`} {...props}>
+    <div className={`rounded-2xl border p-6 transition duration-200 ${toneClass} ${className}`} {...props}>
       {children}
     </div>
   );

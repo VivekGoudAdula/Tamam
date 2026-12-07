@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,6 +12,17 @@ import jwt
 from app.config import get_settings
 
 JWT_ALGORITHM = "HS256"
+
+
+def hash_invite_token(token: str) -> str:
+    """Return SHA-256 hex digest of a single-use invite/reset token."""
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
+def generate_invite_token() -> tuple[str, str]:
+    """Generate a random 32+ byte URL-safe token and its SHA-256 hash."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hash_invite_token(raw)
 
 
 def hash_password(password: str) -> str:

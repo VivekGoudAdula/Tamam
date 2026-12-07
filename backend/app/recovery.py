@@ -17,6 +17,7 @@ from app.tenant import TenantDatabase, current_hotel_id, tenant_db
 from app.task_service import (
     PRIORITY_ACK_MINUTES,
     PRIORITY_COMPLETE_MINUTES,
+    apply_task_completion_side_effects,
     compute_ack_due_at,
     compute_complete_due_at,
     get_sla_scale,
@@ -575,6 +576,13 @@ async def _process_simulated_staff(db: AsyncDatabase, now: datetime, sla_scale: 
                         status_after="completed",
                         note=f"Simulated completion by {staff_doc['name']}",
                     )
+                    await apply_task_completion_side_effects(
+                        db,
+                        updated,
+                        actor_id=staff_id,
+                        actor_role="staff",
+                        actor_type="simulated_staff",
+                    )
                     await trigger_guest_confirmation(db, updated, now, sla_scale)
 
 
@@ -618,18 +626,28 @@ async def run_recovery_tick(db: TenantDatabase) -> None:
     await _process_unconfirmed_tasks(db, now)
 
 
+_last_slot_regen_date: dict[str, str] = {}
+
+
 async def recovery_worker_loop() -> None:
     """Background asyncio loop iterating over all active hotels every 10 seconds."""
+    from app.hotel_setup_service import regenerate_all_restaurant_slots
+
     while True:
         try:
             if await db_manager.ping():
                 raw_db = db_manager.get_database()
+                today_key = datetime.now(UTC).date().isoformat()
                 hotels = await list_active_hotels(raw_db)
                 for hotel in hotels:
                     hid = str(hotel["_id"])
                     token = current_hotel_id.set(hid)
                     try:
-                        await run_recovery_tick(tenant_db(raw_db, hid))
+                        hdb = tenant_db(raw_db, hid)
+                        await run_recovery_tick(hdb)
+                        if _last_slot_regen_date.get(hid) != today_key:
+                            await regenerate_all_restaurant_slots(hdb, days=14)
+                            _last_slot_regen_date[hid] = today_key
                     except Exception:
                         logger.exception("Recovery worker tick failed for hotel %s", hid)
                     finally:

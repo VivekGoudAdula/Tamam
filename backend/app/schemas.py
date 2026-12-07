@@ -1,6 +1,6 @@
 """Pydantic schemas and domain types for Tamam."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -161,8 +161,6 @@ class StaffCreateRequest(BaseModel):
     department: Department
     languages: list[str] = Field(min_length=1, max_length=6)
     role: Literal["staff", "supervisor"] = "staff"
-    access_mode: Literal["temp_password", "invite_link"] = "temp_password"
-    temp_password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class StaffUpdateRequest(BaseModel):
@@ -226,8 +224,6 @@ class ManagerCreateRequest(BaseModel):
 
     name: str = Field(min_length=2, max_length=120)
     email: EmailStr
-    access_mode: Literal["temp_password", "invite_link"] = "temp_password"
-    temp_password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class TaskAssign(BaseModel):
@@ -241,3 +237,182 @@ class TaskActionNote(BaseModel):
     """Optional note payload for acknowledge, complete, cancel, or reopen."""
 
     note: str | None = Field(default=None, max_length=500)
+
+
+class EmergencyNumbersSchema(BaseModel):
+    """Emergency phone numbers configured per hotel."""
+
+    ambulance: str = Field(default="", max_length=32)
+    police: str = Field(default="", max_length=32)
+    fire: str = Field(default="", max_length=32)
+    security_desk: str = Field(default="", max_length=32)
+
+
+class HotelProfileUpdateRequest(BaseModel):
+    """Payload for PUT /manager/hotel-setup/profile."""
+
+    name: str = Field(min_length=2, max_length=120)
+    address: str = Field(default="", max_length=300)
+    phone: str = Field(default="", max_length=40)
+    check_in_time: str = Field(default="15:00", pattern=r"^\d{2}:\d{2}$")
+    check_out_time: str = Field(default="12:00", pattern=r"^\d{2}:\d{2}$")
+    currency: str = Field(default="AED", min_length=3, max_length=8)
+    languages: list[str] = Field(min_length=1)
+    default_reply_language: str = Field(default="en", min_length=2, max_length=10)
+    emergency_numbers: EmergencyNumbersSchema = Field(default_factory=EmergencyNumbersSchema)
+
+
+class RoomTypeRequest(BaseModel):
+    """Payload for creating or updating a room type."""
+
+    name: str = Field(min_length=2, max_length=80)
+    description: str = Field(default="", max_length=500)
+    capacity: int = Field(ge=1, le=20)
+    bed_type: str = Field(min_length=2, max_length=60)
+    amenities: list[str] = Field(default_factory=list)
+    nightly_rate: float = Field(ge=0, le=1000000)
+
+
+class RoomCreateRequest(BaseModel):
+    """Payload for creating a single room."""
+
+    number: str = Field(min_length=1, max_length=20)
+    floor: int = Field(ge=-5, le=200)
+    room_type: str = Field(min_length=1, max_length=80)
+    connecting_room: str | None = Field(default=None, max_length=20)
+    status: Literal["available", "occupied", "maintenance", "inactive"] = "available"
+
+
+class RoomRangeCreateRequest(BaseModel):
+    """Payload for bulk-creating rooms by floor range x rooms per floor."""
+
+    floor_start: int = Field(ge=-5, le=200)
+    floor_end: int = Field(ge=-5, le=200)
+    rooms_per_floor: int = Field(ge=1, le=100)
+    room_type: str = Field(min_length=1, max_length=80)
+    status: Literal["available", "occupied", "maintenance", "inactive"] = "available"
+
+
+class RoomUpdateRequest(BaseModel):
+    """Payload for updating a room."""
+
+    number: str | None = Field(default=None, min_length=1, max_length=20)
+    floor: int | None = Field(default=None, ge=-5, le=200)
+    room_type: str | None = Field(default=None, min_length=1, max_length=80)
+    connecting_room: str | None = Field(default=None, max_length=20)
+    status: Literal["available", "occupied", "maintenance", "inactive"] | None = None
+
+
+class WeekdayHoursSchema(BaseModel):
+    """Opening hours for a single weekday."""
+
+    open: str = Field(default="07:00", pattern=r"^\d{2}:\d{2}$")
+    close: str = Field(default="23:00", pattern=r"^\d{2}:\d{2}$")
+    closed: bool = False
+
+
+class RestaurantRequest(BaseModel):
+    """Payload for creating or updating a restaurant."""
+
+    name: str = Field(min_length=2, max_length=100)
+    cuisine: str = Field(min_length=2, max_length=80)
+    opening_hours: dict[str, WeekdayHoursSchema] = Field(default_factory=dict)
+    slot_length: int = Field(default=60, ge=15, le=240)
+    seats_per_slot: int = Field(default=20, ge=1, le=500)
+    max_party_size: int = Field(default=8, ge=1, le=50)
+    in_room_dining: bool = False
+
+
+class SlotUpdateRequest(BaseModel):
+    """Payload for blocking/unblocking or updating seats on a dining slot."""
+
+    blocked: bool | None = None
+    seats_total: int | None = Field(default=None, ge=0, le=500)
+
+
+class InventoryCreateRequest(BaseModel):
+    """Payload for creating an inventory item."""
+
+    name: str = Field(min_length=2, max_length=100)
+    category: str = Field(min_length=2, max_length=60)
+    unit: str = Field(default="pcs", min_length=1, max_length=20)
+    stock: int = Field(ge=0, le=1000000)
+    low_threshold: int = Field(ge=0, le=1000000)
+    substitutes: list[str] = Field(default_factory=list)
+
+
+class InventoryUpdateRequest(BaseModel):
+    """Payload for updating an inventory item."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    category: str | None = Field(default=None, min_length=2, max_length=60)
+    unit: str | None = Field(default=None, min_length=1, max_length=20)
+    low_threshold: int | None = Field(default=None, ge=0, le=1000000)
+    substitutes: list[str] | None = None
+
+
+class InventoryRestockRequest(BaseModel):
+    """Payload for POST /manager/hotel-setup/inventory/{id}/restock."""
+
+    amount: int = Field(ge=1, le=100000)
+    note: str = Field(default="", max_length=200)
+
+
+class InventoryAdjustRequest(BaseModel):
+    """Payload for POST /manager/hotel-setup/inventory/{id}/adjust."""
+
+    delta: int = Field(ge=-100000, le=100000)
+    reason: str = Field(min_length=2, max_length=200)
+
+
+class DepartmentPrioritySlaSchema(BaseModel):
+    """Acknowledge and completion SLA targets in minutes."""
+
+    acknowledge_minutes: int = Field(ge=1, le=1440)
+    complete_minutes: int = Field(ge=1, le=10080)
+
+
+class DepartmentConfigSchema(BaseModel):
+    """Per-department SLA targets and default staff capacity."""
+
+    sla: dict[Literal["low", "normal", "high", "urgent"], DepartmentPrioritySlaSchema]
+    staff_capacity: int = Field(ge=1, le=20)
+
+
+class DepartmentsSlaUpdateRequest(BaseModel):
+    """Payload for PUT /manager/hotel-setup/departments."""
+
+    departments: dict[str, DepartmentConfigSchema]
+
+
+class ApprovalRulesUpdateRequest(BaseModel):
+    """Payload for PUT /manager/hotel-setup/approval-rules."""
+
+    rules: dict[str, bool]
+
+
+class HotelInfoRequest(BaseModel):
+    """Payload for creating or updating a hotel info base entry."""
+
+    title: str = Field(min_length=2, max_length=120)
+    text: str = Field(min_length=2, max_length=4000)
+    language: str = Field(default="en", min_length=2, max_length=10)
+
+
+class CsvImportCommitRequest(BaseModel):
+    """Payload for committing validated CSV rows."""
+
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=1000)
+
+
+class RoomLiveStatusRequest(BaseModel):
+    """Payload for PATCH /tasks/rooms/{room_number}/status."""
+
+    status: Literal["clean", "dirty", "occupied", "out_of_order", "available", "maintenance", "inactive"]
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Payload for POST /auth/forgot-password."""
+
+    email: EmailStr

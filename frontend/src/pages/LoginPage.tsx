@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Button, Card, Input } from "../components/ui";
+import { Button, Card, Input, Modal } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { ApiError } from "../lib/api";
+import { ApiError, apiRequest } from "../lib/api";
 import { getHomePathForRole } from "../types/auth";
 
 type LoginMode = "stay" | "staff";
@@ -22,6 +22,10 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [forgotBusy, setForgotBusy] = useState(false);
 
   if (!loading && user) {
     return <Navigate to={getHomePathForRole(user.role)} replace />;
@@ -80,15 +84,15 @@ export function LoginPage() {
         </span>
       </div>
 
-      <Card tone="dark" className="w-full max-w-sm">
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-navy-950/70 p-1">
+      <Card tone="dark" className="card-gold-glow w-full max-w-sm">
+        <div className="grid grid-cols-2 gap-1 rounded-full border border-gold-500/20 bg-navy-950/70 p-1">
           <button
             type="button"
             onClick={() => {
               setMode("stay");
               setError(null);
             }}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold transition ${
+            className={`min-h-[40px] rounded-full text-xs font-semibold transition ${
               mode === "stay" ? "bg-gold-500 text-navy-950" : "text-slate-300 hover:text-ivory"
             }`}
           >
@@ -100,7 +104,7 @@ export function LoginPage() {
               setMode("staff");
               setError(null);
             }}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold transition ${
+            className={`min-h-[40px] rounded-full text-xs font-semibold transition ${
               mode === "staff" ? "bg-gold-500 text-navy-950" : "text-slate-300 hover:text-ivory"
             }`}
           >
@@ -193,9 +197,72 @@ export function LoginPage() {
               <Button type="submit" disabled={submitting} className="w-full">
                 {submitting ? "Signing in..." : "Sign in"}
               </Button>
+              <div className="text-right">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotEmail(email);
+                    setForgotMsg(null);
+                    setForgotOpen(true);
+                  }}
+                  className="text-xs text-gold-300 hover:underline"
+                >
+                  Forgot password?
+                </button>
+              </div>
             </form>
           </>
         )}
+
+        <Modal
+          open={forgotOpen}
+          onClose={() => setForgotOpen(false)}
+          title="Forgot password"
+          subtitle="Enter your email to receive a 1-hour password reset link."
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setForgotBusy(true);
+              setForgotMsg(null);
+              try {
+                const res = await apiRequest<{ message: string }>("/auth/forgot-password", {
+                  method: "POST",
+                  body: JSON.stringify({ email: forgotEmail.trim() }),
+                  skipAuthRedirect: true,
+                });
+                setForgotMsg(res.message);
+              } catch (err) {
+                setForgotMsg(err instanceof ApiError ? err.message : "Unable to process request.");
+              } finally {
+                setForgotBusy(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <Input
+              label="Email"
+              tone="dark"
+              type="email"
+              required
+              value={forgotEmail}
+              onChange={(e) => setForgotEmail(e.target.value)}
+            />
+            {forgotMsg && (
+              <p className="rounded-xl border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-gold-200">
+                {forgotMsg}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setForgotOpen(false)}>
+                Close
+              </Button>
+              <Button type="submit" disabled={forgotBusy}>
+                {forgotBusy ? "Sending..." : "Send reset link"}
+              </Button>
+            </div>
+          </form>
+        </Modal>
 
         <div className="mt-5 border-t border-gold-500/20 pt-4 text-center">
           <Link to="/" className="text-xs text-gold-300 hover:underline">

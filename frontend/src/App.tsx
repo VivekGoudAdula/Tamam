@@ -33,6 +33,7 @@ export function App() {
               }
             />
             <Route path="/s/:token" element={<StayLinkPage />} />
+            <Route path="/accept-invite" element={<InvitePage />} />
             <Route path="/invite/:token" element={<InvitePage />} />
             <Route
               path="/guest"

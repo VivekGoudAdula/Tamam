@@ -6,6 +6,7 @@ from typing import Any
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import HTTPException, status
+from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.schemas import ActorType, Department, TaskPriority, TaskSource, UserOut
@@ -120,6 +121,21 @@ async def get_sla_scale(db: Any) -> float:
     return 1.0
 
 
+async def get_department_ack_due_at(
+    db: Any, now: datetime, department: str, priority: TaskPriority, sla_scale: float
+) -> datetime:
+    """Compute ack_due_at using per-department/priority SLA settings if configured."""
+    doc = await db["settings"].find_one({"key": "departments_sla"})
+    depts = doc.get("departments") if doc and isinstance(doc.get("departments"), dict) else None
+    if depts and isinstance(depts.get(department), dict):
+        sla_map = depts[department].get("sla")
+        if isinstance(sla_map, dict) and isinstance(sla_map.get(priority), dict):
+            ack_min = sla_map[priority].get("acknowledge_minutes")
+            if isinstance(ack_min, (int, float)) and ack_min > 0:
+                return now + timedelta(minutes=float(ack_min) * sla_scale)
+    return compute_ack_due_at(now, priority, sla_scale)
+
+
 async def create_task_record(
     db: AsyncDatabase,
     *,
@@ -156,7 +172,7 @@ async def create_task_record(
         "created_by": created_by,
         "source": source,
         "created_at": now,
-        "ack_due_at": compute_ack_due_at(now, priority, sla_scale),
+        "ack_due_at": await get_department_ack_due_at(db, now, department, priority, sla_scale),
         "complete_due_at": None,
         "completed_at": None,
         "note": None,
@@ -456,8 +472,8 @@ async def record_audit_event(
     actor_type: ActorType = "user",
     action: str,
     task_id: str,
-    status_before: str | None,
-    status_after: str,
+    status_before: str | None = None,
+    status_after: str = "updated",
     note: str | None = None,
 ) -> None:
     """Append an immutable audit event for a task state change."""
@@ -476,3 +492,190 @@ async def record_audit_event(
             "note": note,
         }
     )
+
+
+async def set_room_status_audited(
+    db: Any,
+    *,
+    room_number: str,
+    new_status: str,
+    actor_id: str,
+    actor_role: str,
+    actor_type: ActorType = "user",
+    reason: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Update a room's live status and append an immutable audit event."""
+    num = room_number.strip()
+    existing = await db["rooms"].find_one({"number": num})
+    if existing is None:
+        return None
+    prev_status = str(existing.get("status", "unknown"))
+    updates: dict[str, Any] = {"status": new_status, "updated_at": datetime.now(UTC)}
+    if new_status == "out_of_order":
+        updates["out_of_order_reason"] = (reason or "").strip() or "Engineering maintenance"
+    else:
+        updates["out_of_order_reason"] = None
+    updated = await db["rooms"].find_one_and_update(
+        {"_id": existing["_id"]},
+        {"$set": updates},
+        return_document=ReturnDocument.AFTER,
+    )
+    note = f"Room {num} status: {prev_status} -> {new_status}"
+    if reason:
+        note += f" ({reason.strip()})"
+    await record_audit_event(
+        db,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        actor_type=actor_type,
+        action="room.status_changed",
+        task_id=task_id or str(existing["_id"]),
+        status_before=prev_status,
+        status_after=new_status,
+        note=note,
+    )
+    return updated
+
+
+async def apply_task_completion_side_effects(
+    db: Any,
+    task_doc: dict[str, Any],
+    *,
+    actor_id: str,
+    actor_role: str,
+    actor_type: ActorType = "user",
+) -> None:
+    """Decrement inventory atomically (flagging shortages/low-stock) and mark room clean on housekeeping completion."""
+    now = datetime.now(UTC)
+    task_id = str(task_doc["_id"])
+
+    # 1. Atomic inventory consumption when task details specify {item, quantity}
+    details = task_doc.get("details")
+    if isinstance(details, dict) and details.get("item"):
+        item_query = str(details.get("item") or "").strip().lower()
+        try:
+            qty = int(details.get("quantity") or 1)
+        except (TypeError, ValueError):
+            qty = 1
+        if item_query and qty > 0:
+            singular = item_query.rstrip("s") if len(item_query) > 3 else item_query
+            items = await db["inventory"].find({}).to_list(length=500)
+            matched = next(
+                (
+                    d
+                    for d in items
+                    if item_query in str(d.get("name", "")).lower()
+                    or singular in str(d.get("name", "")).lower()
+                    or item_query == str(d.get("sku", "")).lower()
+                    or item_query in str(d.get("category", "")).lower()
+                ),
+                None,
+            )
+            if matched is None:
+                msg = f"Inventory item '{details.get('item')}' not found for task {task_id}"
+                await db["tasks"].update_one(
+                    {"_id": task_doc["_id"]},
+                    {"$set": {"inventory_shortage": True, "inventory_shortage_note": msg}},
+                )
+                await db["alerts"].insert_one(
+                    {
+                        "type": "inventory_shortage",
+                        "room": task_doc.get("room") or "—",
+                        "guest_name": str(details.get("item")),
+                        "summary": msg,
+                        "task_id": task_id,
+                        "acknowledged": False,
+                        "created_at": now,
+                    }
+                )
+                await record_audit_event(
+                    db,
+                    actor_id=actor_id,
+                    actor_role=actor_role,
+                    actor_type=actor_type,
+                    action="inventory.shortage",
+                    task_id=task_id,
+                    status_before=None,
+                    status_after="shortage",
+                    note=msg,
+                )
+            else:
+                updated_inv = await db["inventory"].find_one_and_update(
+                    {"_id": matched["_id"], "stock": {"$gte": qty}},
+                    {"$inc": {"stock": -qty}, "$set": {"updated_at": now}},
+                    return_document=ReturnDocument.AFTER,
+                )
+                if updated_inv is None:
+                    avail = int(matched.get("stock", 0))
+                    msg = f"Insufficient stock for '{matched['name']}': needed {qty}, available {avail}"
+                    await db["tasks"].update_one(
+                        {"_id": task_doc["_id"]},
+                        {"$set": {"inventory_shortage": True, "inventory_shortage_note": msg}},
+                    )
+                    await db["alerts"].insert_one(
+                        {
+                            "type": "inventory_shortage",
+                            "room": task_doc.get("room") or "—",
+                            "guest_name": matched["name"],
+                            "summary": msg,
+                            "task_id": task_id,
+                            "acknowledged": False,
+                            "created_at": now,
+                        }
+                    )
+                    await record_audit_event(
+                        db,
+                        actor_id=actor_id,
+                        actor_role=actor_role,
+                        actor_type=actor_type,
+                        action="inventory.shortage",
+                        task_id=task_id,
+                        status_before=str(avail),
+                        status_after="shortage",
+                        note=msg,
+                    )
+                else:
+                    rem = int(updated_inv["stock"])
+                    await record_audit_event(
+                        db,
+                        actor_id=actor_id,
+                        actor_role=actor_role,
+                        actor_type=actor_type,
+                        action="inventory.consumed",
+                        task_id=task_id,
+                        status_before=str(rem + qty),
+                        status_after=str(rem),
+                        note=f"Consumed {qty} {updated_inv.get('unit', 'pcs')} of '{matched['name']}' (remaining {rem})",
+                    )
+                    threshold = int(updated_inv.get("low_threshold", updated_inv.get("min_threshold", 0)))
+                    if rem <= threshold and not updated_inv.get("low_stock_alerted"):
+                        flagged = await db["inventory"].find_one_and_update(
+                            {"_id": updated_inv["_id"], "low_stock_alerted": {"$ne": True}},
+                            {"$set": {"low_stock_alerted": True}},
+                        )
+                        if flagged is not None:
+                            await db["alerts"].insert_one(
+                                {
+                                    "type": "low_stock",
+                                    "item_id": str(updated_inv["_id"]),
+                                    "room": task_doc.get("room") or "—",
+                                    "guest_name": updated_inv["name"],
+                                    "summary": f"Low stock: {updated_inv['name']} ({rem} {updated_inv.get('unit', 'pcs')} left, threshold {threshold})",
+                                    "acknowledged": False,
+                                    "created_at": now,
+                                }
+                            )
+
+    # 2. Housekeeping completion sets room status to clean
+    if task_doc.get("department") == "housekeeping" and task_doc.get("room"):
+        await set_room_status_audited(
+            db,
+            room_number=str(task_doc["room"]),
+            new_status="clean",
+            actor_id=actor_id,
+            actor_role=actor_role,
+            actor_type=actor_type,
+            reason="Housekeeping task completed",
+            task_id=task_id,
+        )

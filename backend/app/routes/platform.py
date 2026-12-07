@@ -8,8 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.db import db_manager
 from app.dependencies import require_role
+from app.email_service import build_accept_invite_url, queue_invite_email
 from app.platform import (
     compute_platform_overview,
+    compute_user_invite_status,
     create_hotel_record,
     find_user_by_email,
     generate_unique_hotel_slug,
@@ -23,13 +25,14 @@ from app.platform import (
     serialize_hotel,
     update_hotel_record,
 )
+from app.safety import mask_email
 from app.schemas import (
     HotelCreateRequest,
     HotelUpdateRequest,
     ManagerCreateRequest,
     UserOut,
 )
-from app.security import create_access_token, hash_password
+from app.security import create_access_token, generate_invite_token
 from app.task_service import parse_object_id
 from app.tenant import tenant_db
 
@@ -111,15 +114,20 @@ async def platform_hotel_detail(
     managers: list[dict[str, Any]] = []
     async for m in tdb["users"].find(
         {"role": "manager"},
-        {"name": 1, "email": 1, "active": 1, "must_change_password": 1, "created_at": 1},
+        sort=[("created_at", -1)],
     ):
+        sent_at = m.get("invite_sent_at")
         managers.append(
             {
                 "id": str(m["_id"]),
                 "name": m["name"],
                 "email": m["email"],
                 "active": m.get("active", True) is not False,
-                "must_change_password": bool(m.get("must_change_password", False)),
+                "status": compute_user_invite_status(m),
+                "invite_sent_at": sent_at.isoformat() if isinstance(sent_at, datetime) else None,
+                "email_status": m.get("email_status"),
+                "email_error": m.get("email_error"),
+                "created_at": m["created_at"].isoformat() if isinstance(m.get("created_at"), datetime) else None,
             }
         )
 
@@ -225,47 +233,63 @@ async def platform_create_manager(
         )
 
     now = datetime.now(UTC)
-    temp_password: str | None = None
-    invite_token: str | None = None
-    invite_expires_at: datetime | None = None
-
-    if payload.access_mode == "invite_link":
-        invite_token = secrets.token_urlsafe(24)
-        invite_expires_at = now + timedelta(days=7)
-        password_hash = hash_password(secrets.token_urlsafe(16))
-    else:
-        temp_password = payload.temp_password or f"Tm-{secrets.token_hex(4)}"
-        password_hash = hash_password(temp_password)
+    raw_token, token_hash = generate_invite_token()
+    invite_expires_at = now + timedelta(hours=48)
 
     tdb = tenant_db(db, hotel_id)
     res = await tdb["users"].insert_one(
         {
             "name": payload.name.strip(),
             "email": email,
-            "password_hash": password_hash,
+            "password_hash": None,
             "role": "manager",
             "department": "front_desk",
-            "active": True,
-            "must_change_password": True,
-            "invite_token": invite_token,
+            "status": "invited",
+            "active": False,
+            "must_change_password": False,
+            "invite_token_hash": token_hash,
+            "invite_purpose": "invite",
             "invite_expires_at": invite_expires_at,
+            "invite_sent_at": now,
+            "email_status": "queued",
+            "email_error": None,
             "created_at": now,
         }
     )
+    user_id = str(res.inserted_id)
+    email_status = queue_invite_email(
+        user_id=user_id,
+        hotel_id=hotel_id,
+        hotel_name=hotel_doc["name"],
+        hotel_slug=hotel_doc.get("slug"),
+        role="manager",
+        to_email=email,
+        recipient_name=payload.name.strip(),
+        token=raw_token,
+        expires_hours=48,
+        purpose="invite",
+    )
+    if email_status == "not_configured":
+        await tdb["users"].update_one({"_id": res.inserted_id}, {"$set": {"email_status": "not_configured"}})
+
+    masked = mask_email(email)
     await record_platform_audit(
         db,
         actor_id=current_user.id,
         actor_email=current_user.email,
-        action="platform.manager_created",
+        action="invite.created",
         target_hotel_id=hotel_id,
-        note=f"Added manager {payload.name.strip()} ({email}) to {hotel_doc['name']}",
+        note=f"Invited manager {payload.name.strip()} ({masked}) to {hotel_doc['name']}",
     )
     return {
-        "id": str(res.inserted_id),
+        "id": user_id,
         "name": payload.name.strip(),
         "email": email,
-        "temp_password": temp_password,
-        "invite_path": f"/invite/{invite_token}" if invite_token else None,
+        "masked_email": masked,
+        "status": "invited",
+        "invite_url": build_accept_invite_url(raw_token),
+        "invite_sent_at": now.isoformat(),
+        "email_status": email_status,
     }
 
 
@@ -282,7 +306,7 @@ async def platform_deactivate_manager(
     tdb = tenant_db(db, hotel_id)
     res = await tdb["users"].update_one(
         {"_id": oid, "role": "manager"},
-        {"$set": {"active": False}},
+        {"$set": {"active": False, "status": "deactivated"}},
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manager not found")
@@ -310,7 +334,7 @@ async def platform_reactivate_manager(
     tdb = tenant_db(db, hotel_id)
     res = await tdb["users"].update_one(
         {"_id": oid, "role": "manager"},
-        {"$set": {"active": True}},
+        {"$set": {"active": True, "status": "active"}},
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manager not found")
@@ -325,40 +349,138 @@ async def platform_reactivate_manager(
     return {"ok": True}
 
 
+@router.post("/platform/hotels/{hotel_id}/managers/{manager_id}/resend-invite")
+async def platform_resend_manager_invite(
+    hotel_id: str,
+    manager_id: str,
+    current_user: SuperAdminUser,
+) -> dict[str, Any]:
+    """Generate a new 48h invite token (invalidating the old one) and resend email."""
+    db = db_manager.get_database()
+    hotel_doc = await _get_hotel_or_404(db, hotel_id)
+    oid = parse_object_id(manager_id, "Manager")
+    tdb = tenant_db(db, hotel_id)
+    user_doc = await tdb["users"].find_one({"_id": oid, "role": "manager"})
+    if user_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manager not found")
+
+    now = datetime.now(UTC)
+    last_sent = user_doc.get("invite_sent_at")
+    if isinstance(last_sent, datetime):
+        last_utc = last_sent if last_sent.tzinfo else last_sent.replace(tzinfo=UTC)
+        if (now - last_utc).total_seconds() < 30:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Please wait 30 seconds before resending an invite",
+            )
+
+    raw_token, token_hash = generate_invite_token()
+    await tdb["users"].update_one(
+        {"_id": oid},
+        {
+            "$set": {
+                "status": "invited",
+                "active": False,
+                "invite_token_hash": token_hash,
+                "invite_purpose": "invite",
+                "invite_expires_at": now + timedelta(hours=48),
+                "invite_sent_at": now,
+                "email_status": "queued",
+                "email_error": None,
+            }
+        },
+    )
+    email_status = queue_invite_email(
+        user_id=manager_id,
+        hotel_id=hotel_id,
+        hotel_name=hotel_doc["name"],
+        hotel_slug=hotel_doc.get("slug"),
+        role="manager",
+        to_email=user_doc["email"],
+        recipient_name=user_doc["name"],
+        token=raw_token,
+        expires_hours=48,
+        purpose="invite",
+    )
+    if email_status == "not_configured":
+        await tdb["users"].update_one({"_id": oid}, {"$set": {"email_status": "not_configured"}})
+
+    masked = mask_email(user_doc["email"])
+    await record_platform_audit(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="invite.resent",
+        target_hotel_id=hotel_id,
+        note=f"Resent manager invite to {masked}",
+    )
+    return {
+        "invite_url": build_accept_invite_url(raw_token),
+        "email_status": email_status,
+        "masked_email": masked,
+        "invite_sent_at": now.isoformat(),
+    }
+
+
 @router.post("/platform/hotels/{hotel_id}/managers/{manager_id}/reset-password")
 async def platform_reset_manager_password(
     hotel_id: str,
     manager_id: str,
     current_user: SuperAdminUser,
-) -> dict[str, str]:
-    """Reset a manager's password with a new temporary password."""
+) -> dict[str, Any]:
+    """Issue a single-use 1h password reset link for a manager and email it."""
     db = db_manager.get_database()
-    await _get_hotel_or_404(db, hotel_id)
+    hotel_doc = await _get_hotel_or_404(db, hotel_id)
     oid = parse_object_id(manager_id, "Manager")
     tdb = tenant_db(db, hotel_id)
-    temp_password = f"Tm-{secrets.token_hex(4)}"
-    res = await tdb["users"].update_one(
-        {"_id": oid, "role": "manager"},
+    user_doc = await tdb["users"].find_one({"_id": oid, "role": "manager"})
+    if user_doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manager not found")
+
+    now = datetime.now(UTC)
+    raw_token, token_hash = generate_invite_token()
+    await tdb["users"].update_one(
+        {"_id": oid},
         {
             "$set": {
-                "password_hash": hash_password(temp_password),
-                "must_change_password": True,
-                "invite_token": None,
-                "invite_expires_at": None,
+                "invite_token_hash": token_hash,
+                "invite_purpose": "reset",
+                "invite_expires_at": now + timedelta(hours=1),
+                "invite_sent_at": now,
+                "email_status": "queued",
+                "email_error": None,
             }
         },
     )
-    if res.matched_count == 0:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Manager not found")
+    email_status = queue_invite_email(
+        user_id=manager_id,
+        hotel_id=hotel_id,
+        hotel_name=hotel_doc["name"],
+        hotel_slug=hotel_doc.get("slug"),
+        role="manager",
+        to_email=user_doc["email"],
+        recipient_name=user_doc["name"],
+        token=raw_token,
+        expires_hours=1,
+        purpose="reset",
+    )
+    if email_status == "not_configured":
+        await tdb["users"].update_one({"_id": oid}, {"$set": {"email_status": "not_configured"}})
+
+    masked = mask_email(user_doc["email"])
     await record_platform_audit(
         db,
         actor_id=current_user.id,
         actor_email=current_user.email,
-        action="platform.manager_password_reset",
+        action="password.reset",
         target_hotel_id=hotel_id,
-        note=f"Reset password for manager {manager_id}",
+        note=f"Issued password reset link for manager {masked}",
     )
-    return {"temp_password": temp_password}
+    return {
+        "invite_url": build_accept_invite_url(raw_token),
+        "email_status": email_status,
+        "masked_email": masked,
+    }
 
 
 @router.post("/platform/hotels/{hotel_id}/support-session")

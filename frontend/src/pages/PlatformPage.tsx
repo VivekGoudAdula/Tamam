@@ -4,18 +4,17 @@ import {
   Check,
   Copy,
   Cpu,
-  ExternalLink,
   FileSearch,
   KeyRound,
   LogOut,
   Plus,
   RefreshCw,
+  Send,
   Shield,
   UserCheck,
   UserX,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
 import {
   Badge,
   Button,
@@ -23,7 +22,6 @@ import {
   EmptyState,
   Input,
   Modal,
-  Select,
   Skeleton,
   Table,
   Toast,
@@ -32,6 +30,27 @@ import { useAuth } from "../context/AuthContext";
 import { ApiError, apiRequest } from "../lib/api";
 
 type PlatformTab = "overview" | "hotels" | "usage" | "audit";
+
+const ACTION_LABELS: Record<string, string> = {
+  "platform.hotel_created": "Hotel created",
+  "platform.hotel_suspended": "Hotel suspended",
+  "platform.hotel_reactivated": "Hotel reactivated",
+  "platform.manager_created": "Manager invited",
+  "platform.manager_resent": "Invite resent",
+  "platform.manager_status_changed": "Manager status updated",
+  "platform.support_view_opened": "Support view opened",
+};
+
+/**
+ * Format an internal platform audit action key into a human-readable label.
+ */
+function formatPlatformAction(action: string): string {
+  if (ACTION_LABELS[action]) {
+    return ACTION_LABELS[action];
+  }
+  const cleaned = action.replace(/^platform\./, "").replace(/_/g, " ");
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : action;
+}
 
 interface HotelRow {
   id: string;
@@ -76,7 +95,10 @@ interface HotelDetail {
     name: string;
     email: string;
     active: boolean;
-    must_change_password: boolean;
+    status: "invited" | "active" | "deactivated" | "invite_expired";
+    invite_sent_at?: string | null;
+    email_status?: string | null;
+    email_error?: string | null;
   }[];
   usage: {
     llm_calls: number;
@@ -119,8 +141,7 @@ interface PlatformAuditItem {
  * Super Admin platform portal (/platform) for multi-tenant hotel, manager, usage, and audit management.
  */
 export function PlatformPage() {
-  const { user, logout, switchSessionToken } = useAuth();
-  const navigate = useNavigate();
+  const { user, logout } = useAuth();
 
   const [tab, setTab] = useState<PlatformTab>("overview");
   const [overview, setOverview] = useState<PlatformOverview | null>(null);
@@ -138,10 +159,8 @@ export function PlatformPage() {
   const [detail, setDetail] = useState<HotelDetail | null>(null);
   const [mgrName, setMgrName] = useState("");
   const [mgrEmail, setMgrEmail] = useState("");
-  const [mgrAccessMode, setMgrAccessMode] = useState<"temp_password" | "invite_link">(
-    "temp_password",
-  );
   const [addingMgr, setAddingMgr] = useState(false);
+  const [highlightedMgrId, setHighlightedMgrId] = useState<string | null>(null);
   const [credBanner, setCredBanner] = useState<{ title: string; value: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -222,32 +241,30 @@ export function PlatformPage() {
     setError(null);
     try {
       const res = await apiRequest<{
+        id: string;
         name: string;
-        temp_password?: string | null;
-        invite_path?: string | null;
+        masked_email: string;
+        email_status: string;
       }>(`/platform/hotels/${detail.hotel.id}/managers`, {
         method: "POST",
         body: JSON.stringify({
           name: mgrName.trim(),
           email: mgrEmail.trim(),
-          access_mode: mgrAccessMode,
         }),
       });
       setMgrName("");
       setMgrEmail("");
-      if (res.temp_password) {
-        setCredBanner({
-          title: `Temporary password for ${res.name} (forced change at login)`,
-          value: res.temp_password,
-        });
-      } else if (res.invite_path) {
-        setCredBanner({
-          title: `Invite link for ${res.name}`,
-          value: `${window.location.origin}${res.invite_path}`,
-        });
+      setHighlightedMgrId(res.id);
+      if (res.email_status === "failed" || res.email_status === "not_configured") {
+        setError(`Invite email failed for ${res.masked_email}. Check SMTP settings.`);
+      } else {
+        setToast(`Invite sent to ${res.masked_email}.`);
       }
       await openHotelDetail(detail.hotel.id);
       await loadAll();
+      window.setTimeout(() => {
+        document.getElementById(`mgr-row-${res.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 150);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to add manager");
     } finally {
@@ -258,39 +275,33 @@ export function PlatformPage() {
   async function handleManagerAction(
     hotelId: string,
     managerId: string,
-    action: "deactivate" | "reactivate" | "reset-password",
+    action: "deactivate" | "reactivate" | "reset-password" | "resend-invite",
   ) {
     setError(null);
     try {
-      const res = await apiRequest<{ temp_password?: string }>(
+      const res = await apiRequest<{
+        email_status?: string;
+        masked_email?: string;
+      }>(
         `/platform/hotels/${hotelId}/managers/${managerId}/${action}`,
         { method: "POST" },
       );
-      if (res.temp_password) {
-        setCredBanner({
-          title: "New temporary manager password",
-          value: res.temp_password,
-        });
+      if (action === "resend-invite" || action === "reset-password") {
+        if (res.email_status === "failed" || res.email_status === "not_configured") {
+          setError(`Email failed for ${res.masked_email ?? "manager"}. Check SMTP settings.`);
+        } else {
+          setToast(
+            action === "reset-password"
+              ? `Password reset email sent to ${res.masked_email ?? "manager"}.`
+              : `Invite resent to ${res.masked_email ?? "manager"}.`,
+          );
+        }
       } else {
         setToast(`Manager ${action} completed.`);
       }
       await openHotelDetail(hotelId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Action failed");
-    }
-  }
-
-  async function handleOpenSupportView(hotelId: string) {
-    setError(null);
-    try {
-      const res = await apiRequest<{ access_token: string }>(
-        `/platform/hotels/${hotelId}/support-session`,
-        { method: "POST" },
-      );
-      await switchSessionToken(res.access_token);
-      navigate("/manager");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to open support view");
     }
   }
 
@@ -461,9 +472,7 @@ export function PlatformPage() {
                           >
                             <td className="px-3 py-2.5">
                               <div className="font-semibold text-navy-950">{h.name}</div>
-                              <div className="font-mono text-[11px] text-muted">
-                                /h/{h.slug} · {h.city}
-                              </div>
+                              <div className="text-[11px] text-muted">{h.city}</div>
                             </td>
                             <td className="px-3 py-2.5">
                               <Badge tone={h.status === "active" ? "success" : "danger"}>
@@ -515,8 +524,8 @@ export function PlatformPage() {
                             <h3 className="font-display text-xl font-semibold text-navy-950">
                               {h.name}
                             </h3>
-                            <p className="font-mono text-xs text-muted">
-                              /h/{h.slug} · {h.city} · {h.timezone}
+                            <p className="text-xs text-muted">
+                              {h.city} · {h.timezone}
                             </p>
                           </div>
                           <Badge tone={h.status === "active" ? "success" : "danger"}>
@@ -533,15 +542,6 @@ export function PlatformPage() {
                           >
                             <span>Manage &amp; Managers</span>
                           </Button>
-                          {h.status === "active" && (
-                            <Button
-                              size="sm"
-                              onClick={() => void handleOpenSupportView(h.id)}
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                              <span>Support view</span>
-                            </Button>
-                          )}
                           <Button
                             size="sm"
                             variant="secondary"
@@ -639,21 +639,27 @@ export function PlatformPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line">
-                          {audit.items.map((ev) => (
-                            <tr key={ev.id}>
-                              <td className="px-3 py-2 font-mono text-xs text-muted">
-                                {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "–"}
-                              </td>
-                              <td className="px-3 py-2 text-xs">{ev.actor_email}</td>
-                              <td className="px-3 py-2 font-mono text-xs text-gold-300">
-                                {ev.action}
-                              </td>
-                              <td className="px-3 py-2 font-mono text-xs text-muted">
-                                {ev.target_hotel_id ?? "–"}
-                              </td>
-                              <td className="px-3 py-2 text-xs">{ev.note ?? "–"}</td>
-                            </tr>
-                          ))}
+                          {audit.items.map((ev) => {
+                            const hotelNameLabel = ev.target_hotel_id
+                              ? (hotels.find((h) => h.id === ev.target_hotel_id)?.name ??
+                                ev.target_hotel_id)
+                              : "–";
+                            return (
+                              <tr key={ev.id}>
+                                <td className="px-3 py-2 font-mono text-xs text-muted">
+                                  {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "–"}
+                                </td>
+                                <td className="px-3 py-2 text-xs">{ev.actor_email}</td>
+                                <td className="px-3 py-2">
+                                  <Badge tone="gold">{formatPlatformAction(ev.action)}</Badge>
+                                </td>
+                                <td className="px-3 py-2 text-xs font-medium text-ink">
+                                  {hotelNameLabel}
+                                </td>
+                                <td className="px-3 py-2 text-xs">{ev.note ?? "–"}</td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </Table>
                     )}
@@ -700,7 +706,7 @@ export function PlatformPage() {
         open={Boolean(detail)}
         onClose={() => setDetail(null)}
         title={detail?.hotel.name ?? "Hotel"}
-        subtitle={detail ? `/h/${detail.hotel.slug} · ${detail.hotel.city}` : undefined}
+        subtitle={detail ? detail.hotel.city : undefined}
       >
         {detail && (
           <div className="space-y-5 text-xs">
@@ -720,16 +726,6 @@ export function PlatformPage() {
                 </div>
               </div>
             </div>
-
-            {detail.hotel.status === "active" && (
-              <Button
-                className="w-full"
-                onClick={() => void handleOpenSupportView(detail.hotel.id)}
-              >
-                <ExternalLink className="h-4 w-4" />
-                <span>Open hotel dashboard (support view)</span>
-              </Button>
-            )}
 
             {credBanner && (
               <div className="rounded-xl border border-gold-500/50 bg-navy-950 p-3">
@@ -765,16 +761,55 @@ export function PlatformPage() {
                   {detail.managers.map((m) => (
                     <li
                       key={m.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold-500/20 bg-navy-950/70 p-2.5"
+                      id={`mgr-row-${m.id}`}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 transition ${
+                        highlightedMgrId === m.id
+                          ? "border-gold-400 bg-gold-500/15"
+                          : "border-gold-500/20 bg-navy-950/70"
+                      }`}
                     >
                       <div>
-                        <div className="font-semibold text-ivory">{m.name}</div>
-                        <div className="text-[11px] text-slate-400">{m.email}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-ivory">{m.name}</span>
+                          <Badge
+                            tone={
+                              m.status === "active"
+                                ? "success"
+                                : m.status === "invited"
+                                  ? "gold"
+                                  : "danger"
+                            }
+                          >
+                            {m.status.replace("_", " ")}
+                          </Badge>
+                          {m.email_status === "failed" && (
+                            <Badge tone="danger">email failed</Badge>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {m.email}
+                          {m.invite_sent_at && (m.status === "invited" || m.status === "invite_expired")
+                            ? ` · Sent ${new Date(m.invite_sent_at).toLocaleString()}`
+                            : ""}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {(m.status === "invited" || m.status === "invite_expired") && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            title="Resend invite"
+                            onClick={() =>
+                              void handleManagerAction(detail.hotel.id, m.id, "resend-invite")
+                            }
+                          >
+                            <Send className="h-3 w-3" />
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="secondary"
+                          title="Send password reset link"
                           onClick={() =>
                             void handleManagerAction(detail.hotel.id, m.id, "reset-password")
                           }
@@ -827,19 +862,8 @@ export function PlatformPage() {
                 value={mgrEmail}
                 onChange={(e) => setMgrEmail(e.target.value)}
               />
-              <Select
-                label="Onboarding"
-                tone="dark"
-                value={mgrAccessMode}
-                onChange={(e) =>
-                  setMgrAccessMode(e.target.value as "temp_password" | "invite_link")
-                }
-              >
-                <option value="temp_password">Temporary password (forced change)</option>
-                <option value="invite_link">One-time invite link</option>
-              </Select>
               <Button type="submit" disabled={addingMgr} className="w-full">
-                {addingMgr ? "Adding..." : "Add manager"}
+                {addingMgr ? "Sending invite..." : "Send invite"}
               </Button>
             </form>
           </div>

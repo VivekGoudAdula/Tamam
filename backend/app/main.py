@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db import db_manager
 from app.recovery import recovery_worker_loop
-from app.routes import auth, guest, manager, platform, roles, tasks
+from app.routes import auth, guest, hotel_setup, manager, platform, roles, tasks
 
 settings = get_settings()
 
@@ -52,6 +52,7 @@ app.include_router(roles.router)
 app.include_router(tasks.router)
 app.include_router(guest.router)
 app.include_router(manager.router)
+app.include_router(hotel_setup.router)
 app.include_router(platform.router)
 
 

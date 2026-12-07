@@ -137,6 +137,49 @@ async def _run_single_scenario(
             {"$set": {"sim_behavior": setup["sim_behavior"]}},
         )
 
+    if "hotel_info_entries" in setup:
+        await db["hotel_info"].delete_many({})
+        if setup["hotel_info_entries"]:
+            await db["hotel_info"].insert_many(list(setup["hotel_info_entries"]))
+
+    if isinstance(setup.get("inventory_override"), dict):
+        ov = setup["inventory_override"]
+        await db["inventory"].update_one(
+            {"name": {"$regex": str(ov["item"]), "$options": "i"}},
+            {"$set": {"stock": int(ov["stock"]), "min_threshold": int(ov.get("low_threshold", 0)), "low_threshold": int(ov.get("low_threshold", 0)), "low_stock_alerted": False}},
+        )
+
+    if isinstance(setup.get("blocked_slot"), dict):
+        bs = setup["blocked_slot"]
+        await db["slots"].update_many(
+            {"restaurant_slug": bs["restaurant_slug"], "time": bs["time"]},
+            {"$set": {"blocked": True}},
+        )
+
+    if isinstance(setup.get("only_one_restaurant"), dict):
+        one = setup["only_one_restaurant"]
+        slug = one["name"].lower().replace(" ", "-")
+        await db["restaurants"].delete_many({})
+        await db["slots"].delete_many({})
+        today_s = datetime.now(UTC).date().isoformat()
+        await db["restaurants"].insert_one({
+            "name": one["name"],
+            "slug": slug,
+            "cuisine": one.get("cuisine", "International"),
+            "slot_length": 60,
+            "seats_per_slot": 20,
+            "max_party_size": 8,
+        })
+        await db["slots"].insert_one({
+            "restaurant_slug": slug,
+            "restaurant_name": one["name"],
+            "date": today_s,
+            "time": "20:00",
+            "seats_total": 20,
+            "seats_booked": 0,
+            "blocked": False,
+        })
+
     reply_language = str(setup.get("reply_language") or scenario.get("language") or "en")
     await db["users"].update_one(
         {"_id": ObjectId(guest_id)},

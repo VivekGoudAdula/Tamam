@@ -2,15 +2,16 @@
 
 import time
 from collections import defaultdict
-from datetime import UTC, datetime
-from typing import Annotated
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.config import get_settings
 from app.db import db_manager
 from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_current_user
+from app.email_service import queue_invite_email
 from app.platform import (
     find_reservation_for_login,
     find_user_by_email,
@@ -21,9 +22,11 @@ from app.platform import (
     record_platform_audit,
     update_user_by_id,
 )
+from app.safety import mask_email
 from app.schemas import (
     AcceptInviteRequest,
     ChangePasswordRequest,
+    ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
     StayLoginRequest,
@@ -32,6 +35,7 @@ from app.schemas import (
 from app.security import (
     create_access_token,
     create_stay_access_token,
+    generate_invite_token,
     hash_password,
     verify_password,
     verify_stay_qr_token,
@@ -80,16 +84,17 @@ async def login(payload: LoginRequest) -> LoginResponse:
     if (
         user_doc is None
         or user_doc.get("role") == "guest"
+        or not user_doc.get("password_hash")
         or not verify_password(payload.password, user_doc["password_hash"])
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
-    if user_doc.get("active") is False:
+    if user_doc.get("status") == "deactivated" or user_doc.get("active") is False:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is deactivated. Please contact your manager.",
+            detail="Account is inactive or awaiting invite activation. Please check your invite email or contact your manager.",
         )
 
     role = user_doc["role"]
@@ -178,16 +183,60 @@ async def change_password(
     return {"ok": True}
 
 
+def _validate_password_strength(password: str) -> None:
+    """Enforce minimum password strength: 8+ chars with at least one letter and one digit."""
+    if len(password) < 8 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters and include a letter and a number",
+        )
+
+
+@router.get("/invite-info")
+async def get_invite_info(token: str = Query(..., min_length=8)) -> dict[str, Any]:
+    """Validate an invite or reset token before displaying the set-password form."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    user_doc = await find_user_by_invite_token(db, token)
+    if user_doc is None or user_doc.get("status") == "deactivated":
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This link has expired or has already been used. Ask your manager to resend.",
+        )
+    expires_at = user_doc.get("invite_expires_at")
+    if isinstance(expires_at, datetime):
+        exp_utc = expires_at.replace(tzinfo=UTC) if expires_at.tzinfo is None else expires_at
+        if now > exp_utc:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="This link has expired or has already been used. Ask your manager to resend.",
+            )
+    hotel_name = "Tamam"
+    if user_doc.get("hotel_id"):
+        hotel_doc = await get_hotel_by_id(db, str(user_doc["hotel_id"]))
+        if hotel_doc:
+            hotel_name = hotel_doc.get("name", hotel_name)
+    return {
+        "valid": True,
+        "purpose": user_doc.get("invite_purpose", "invite"),
+        "name": user_doc.get("name", ""),
+        "role": user_doc.get("role", "staff"),
+        "email_masked": mask_email(user_doc.get("email", "")),
+        "hotel_name": hotel_name,
+    }
+
+
 @router.post("/accept-invite", response_model=LoginResponse)
 async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
-    """Activate an invited staff or manager account from a one-time invite token."""
+    """Activate an invited account or complete a password reset from a single-use token."""
+    _validate_password_strength(payload.password)
     db = db_manager.get_database()
     now = datetime.now(UTC)
     user_doc = await find_user_by_invite_token(db, payload.token)
-    if user_doc is None or user_doc.get("active") is False:
+    if user_doc is None or user_doc.get("status") == "deactivated":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired invite link",
+            detail="This link has expired or has already been used. Ask your manager to resend.",
         )
     expires_at = user_doc.get("invite_expires_at")
     if isinstance(expires_at, datetime):
@@ -195,7 +244,7 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
         if now > exp_utc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired invite link",
+                detail="This link has expired or has already been used. Ask your manager to resend.",
             )
 
     hotel_id = user_doc.get("hotel_id")
@@ -207,28 +256,49 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
                 detail="Hotel access is currently suspended.",
             )
 
+    purpose = user_doc.get("invite_purpose", "invite")
     await update_user_by_id(
         db,
         user_doc["_id"],
         {
             "password_hash": hash_password(payload.password),
+            "status": "active",
+            "active": True,
             "must_change_password": False,
             "invite_token": None,
+            "invite_token_hash": None,
+            "invite_purpose": None,
             "invite_expires_at": None,
         },
     )
+    masked = mask_email(user_doc.get("email", ""))
     if hotel_id:
+        tdb = tenant_db(db, hotel_id)
+        if user_doc["role"] == "staff":
+            await tdb["staff"].update_one(
+                {"email": user_doc["email"]},
+                {"$set": {"active": True}},
+            )
         await record_audit_event(
-            tenant_db(db, hotel_id),
+            tdb,
             actor_id=str(user_doc["_id"]),
             actor_role=user_doc["role"],
             actor_type="user",
-            action="staff.invite_accepted",
+            action="password.reset" if purpose == "reset" else "invite.accepted",
             task_id=str(user_doc["_id"]),
-            status_before="invited",
+            status_before="invited" if purpose != "reset" else "reset_pending",
             status_after="active",
-            note=f"Invite accepted by {user_doc['name']}",
+            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
         )
+    else:
+        await record_platform_audit(
+            db,
+            actor_id=str(user_doc["_id"]),
+            actor_email=masked,
+            action="password.reset" if purpose == "reset" else "invite.accepted",
+            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
+        )
+
     token = create_access_token(
         user_id=str(user_doc["_id"]),
         role=user_doc["role"],
@@ -240,6 +310,66 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
         role=user_doc["role"],
         must_change_password=False,
     )
+
+
+@router.post("/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, request: Request) -> dict[str, str]:
+    """Email a 1h password reset link; always returns an identical generic response."""
+    client_ip = request.client.host if request.client else "unknown"
+    email = payload.email.strip().lower()
+    if _is_rate_limited(_ip_attempts, f"fp:{client_ip}") or _is_rate_limited(_code_attempts, f"fp:{email}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please try again in a minute.",
+        )
+
+    generic_msg = {"message": "If an account exists for that email, a password reset link has been sent."}
+    db = db_manager.get_database()
+    user_doc = await find_user_by_email(db, email)
+    if (
+        user_doc is None
+        or user_doc.get("role") == "guest"
+        or user_doc.get("status") == "deactivated"
+    ):
+        return generic_msg
+
+    hotel_id = user_doc.get("hotel_id")
+    hotel_name = "Tamam"
+    hotel_slug: str | None = None
+    if hotel_id:
+        hotel_doc = await get_hotel_by_id(db, str(hotel_id))
+        if hotel_doc is None or hotel_doc.get("status") != "active":
+            return generic_msg
+        hotel_name = hotel_doc.get("name", hotel_name)
+        hotel_slug = hotel_doc.get("slug")
+
+    now = datetime.now(UTC)
+    raw_token, token_hash = generate_invite_token()
+    await update_user_by_id(
+        db,
+        user_doc["_id"],
+        {
+            "invite_token_hash": token_hash,
+            "invite_purpose": "reset",
+            "invite_expires_at": now + timedelta(hours=1),
+            "invite_sent_at": now,
+            "email_status": "queued",
+            "email_error": None,
+        },
+    )
+    queue_invite_email(
+        user_id=str(user_doc["_id"]),
+        hotel_id=hotel_id,
+        hotel_name=hotel_name,
+        hotel_slug=hotel_slug,
+        role=user_doc["role"],
+        to_email=email,
+        recipient_name=user_doc.get("name", ""),
+        token=raw_token,
+        expires_hours=1,
+        purpose="reset",
+    )
+    return generic_msg
 
 
 @router.post("/stay-login", response_model=LoginResponse)
