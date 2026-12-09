@@ -4,6 +4,7 @@ import {
   Award,
   Building2,
   Calculator,
+  CalendarCheck,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -14,6 +15,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Sliders,
   UserCheck,
   Users,
   X,
@@ -24,6 +26,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertsTab } from "../components/manager/AlertsTab";
 import { ApprovalsTab } from "../components/manager/ApprovalsTab";
 import { AuditLogTab } from "../components/manager/AuditLogTab";
+import { BookingSettingsTab } from "../components/manager/BookingSettingsTab";
+import { BookingsTab } from "../components/manager/BookingsTab";
 import { ConciergeTab } from "../components/manager/ConciergeTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
@@ -45,6 +49,8 @@ type ManagerTab =
   | "team"
   | "hotel-setup"
   | "public-page"
+  | "bookings"
+  | "booking-settings"
   | "leads"
   | "concierge"
   | "approvals"
@@ -213,6 +219,8 @@ export function ManagerPage() {
       label: "Public & Concierge",
       items: [
         { key: "public-page" as const, label: "Public page", icon: Globe },
+        { key: "bookings" as const, label: "Bookings", icon: CalendarCheck },
+        { key: "booking-settings" as const, label: "Booking settings", icon: Sliders },
         { key: "leads" as const, label: "Leads inbox", icon: Inbox },
         { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
       ],
@@ -398,6 +406,8 @@ export function ManagerPage() {
               )}
               {activeTab === "alerts" && <AlertsTab onAlertsChanged={() => void pollStatus()} />}
               {activeTab === "public-page" && <PublicPageTab />}
+              {activeTab === "bookings" && <BookingsTab />}
+              {activeTab === "booking-settings" && <BookingSettingsTab />}
               {activeTab === "leads" && <LeadsInboxTab />}
               {activeTab === "concierge" && <ConciergeTab />}
               {activeTab === "scorecard" && <ScorecardTab />}

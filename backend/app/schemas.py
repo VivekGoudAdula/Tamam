@@ -461,3 +461,55 @@ class PublicConciergeRequest(BaseModel):
     session_id: str = Field(min_length=6, max_length=80)
     message: str = Field(min_length=1, max_length=500)
     language: Literal["en", "ar", "hi", "ru"] = "en"
+
+
+class BookingTaxLine(BaseModel):
+    """Named percentage tax or fee line configured by the hotel manager."""
+
+    name: str = Field(min_length=1, max_length=80)
+    percent: float = Field(ge=0.0, le=100.0)
+
+
+class BookingSettingsUpdateRequest(BaseModel):
+    """Manager booking engine configuration per hotel."""
+
+    hold_minutes: int = Field(default=15, ge=1, le=120)
+    free_cancellation_hours: int = Field(default=48, ge=0, le=720)
+    pay_at_hotel_enabled: bool = True
+    tax_lines: list[BookingTaxLine] = Field(default_factory=list, max_length=10)
+    per_night_fee_name: str = Field(default="", max_length=80)
+    per_night_fee_amount: float = Field(default=0.0, ge=0.0, le=5000.0)
+    min_nights: int = Field(default=1, ge=1, le=30)
+    max_nights: int = Field(default=30, ge=1, le=90)
+    max_days_ahead: int = Field(default=365, ge=1, le=730)
+    max_adults: int = Field(default=6, ge=1, le=20)
+    max_children: int = Field(default=4, ge=0, le=20)
+
+
+class PublicHoldCreateRequest(BaseModel):
+    """Public 15-minute room hold request."""
+
+    room_type: str = Field(min_length=1, max_length=100)
+    check_in: str = Field(min_length=10, max_length=10)
+    check_out: str = Field(min_length=10, max_length=10)
+    adults: int = Field(ge=1, le=20)
+    children: int = Field(default=0, ge=0, le=20)
+    name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    phone: str = Field(min_length=5, max_length=40)
+    arrival_time: str | None = Field(default=None, max_length=40)
+    special_requests: str = Field(default="", max_length=1000)
+    consent: Literal[True]
+    website: str = Field(default="", max_length=200)
+
+
+class PublicBookingCancelRequest(BaseModel):
+    """Visitor cancellation request."""
+
+    reason: str = Field(default="", max_length=500)
+
+
+class ManagerBookingActionRequest(BaseModel):
+    """Manager release-hold or cancel-booking payload with required reason."""
+
+    reason: str = Field(min_length=2, max_length=500)

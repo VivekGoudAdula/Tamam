@@ -4,6 +4,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
+from app.booking_service import (
+    cancel_public_booking,
+    confirm_public_booking,
+    create_booking_hold,
+    get_public_booking_by_token,
+    search_availability,
+)
 from app.concierge_agent import run_public_concierge
 from app.db import db_manager
 from app.public_service import (
@@ -11,9 +18,15 @@ from app.public_service import (
     create_public_lead,
     get_public_hotel_payload,
     get_public_photo_bytes,
+    list_published_hotels,
     resolve_published_hotel_by_slug,
 )
-from app.schemas import PublicConciergeRequest, PublicLeadCreateRequest
+from app.schemas import (
+    PublicBookingCancelRequest,
+    PublicConciergeRequest,
+    PublicHoldCreateRequest,
+    PublicLeadCreateRequest,
+)
 
 router = APIRouter(prefix="/public", tags=["public"])
 
@@ -23,6 +36,15 @@ def _client_ip(request: Request) -> str:
     if forwarded:
         return forwarded.split(",")[0].strip() or "unknown"
     return request.client.host if request.client else "unknown"
+
+
+@router.get("/hotels")
+async def read_public_hotels(response: Response) -> dict[str, Any]:
+    """Return all active and published hotels for the public directory."""
+    raw_db = db_manager.get_database()
+    hotels = await list_published_hotels(raw_db)
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return {"hotels": hotels}
 
 
 @router.get("/hotels/{slug}")
@@ -83,4 +105,70 @@ async def ask_public_concierge(
         session_id=payload.session_id,
         message=payload.message,
         language=payload.language,
+    )
+
+
+@router.get("/hotels/{slug}/availability")
+async def check_public_availability(
+    slug: str,
+    request: Request,
+    check_in: str = Query(..., min_length=10, max_length=10),
+    check_out: str = Query(..., min_length=10, max_length=10),
+    adults: int = Query(default=2, ge=1, le=20),
+    children: int = Query(default=0, ge=0, le=20),
+) -> dict[str, Any]:
+    """Search real-time room availability and pricing for a published hotel."""
+    ip = _client_ip(request)
+    check_rate_limit(f"avail:ip:{ip}", limit=30, window_seconds=60)
+    raw_db = db_manager.get_database()
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await search_availability(
+        tdb,
+        hotel["id"],
+        check_in_str=check_in,
+        check_out_str=check_out,
+        adults=adults,
+        children=children,
+    )
+
+
+@router.post("/hotels/{slug}/holds", status_code=status.HTTP_201_CREATED)
+async def create_public_hold(
+    slug: str, payload: PublicHoldCreateRequest, request: Request
+) -> dict[str, Any]:
+    """Place a 15-minute hold on an available room for a published hotel."""
+    ip = _client_ip(request)
+    raw_db = db_manager.get_database()
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await create_booking_hold(
+        raw_db,
+        tdb,
+        hotel["id"],
+        payload.model_dump(),
+        client_ip=ip,
+    )
+
+
+@router.get("/bookings/{token}")
+async def read_public_booking(token: str) -> dict[str, Any]:
+    """Fetch a held/confirmed/cancelled/expired booking by its secret token."""
+    raw_db = db_manager.get_database()
+    return await get_public_booking_by_token(raw_db, token)
+
+
+@router.post("/bookings/{token}/confirm")
+async def confirm_booking_by_token(token: str) -> dict[str, Any]:
+    """Confirm a held booking (pay at hotel) and convert to an upcoming reservation."""
+    raw_db = db_manager.get_database()
+    return await confirm_public_booking(raw_db, token)
+
+
+@router.post("/bookings/{token}/cancel")
+async def cancel_booking_by_token(
+    token: str, payload: PublicBookingCancelRequest | None = None
+) -> dict[str, Any]:
+    """Cancel a held or confirmed booking."""
+    raw_db = db_manager.get_database()
+    return await cancel_public_booking(
+        raw_db, token, reason=payload.reason if payload else ""
     )

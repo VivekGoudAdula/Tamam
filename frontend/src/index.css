@@ -92,7 +92,9 @@
 
 [data-theme="royal-dark"] .bg-sand,
 [data-theme="royal-dark"] .bg-sand\/70,
-[data-theme="royal-dark"] .bg-sand\/60 {
+[data-theme="royal-dark"] .bg-sand\/60,
+[data-theme="royal-dark"] .bg-sand\/50,
+[data-theme="royal-dark"] .bg-sand\/40 {
   background-color: #12204a !important;
   color: #faf7f0;
 }

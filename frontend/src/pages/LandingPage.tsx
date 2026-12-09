@@ -244,9 +244,9 @@ export function LandingPage() {
                 See how it works
               </Button>
             </a>
-            <Link to="/h/al-noor-grand-dubai">
+            <Link to="/hotels">
               <Button variant="secondary" size="lg" className="text-gold-300">
-                See a hotel page
+                Browse hotels
               </Button>
             </Link>
           </div>
