@@ -10,6 +10,7 @@ from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 
+from app.booking_service import expire_stale_holds
 from app.db import db_manager
 from app.notifications import notify_staff
 from app.platform import list_active_hotels
@@ -645,6 +646,7 @@ async def recovery_worker_loop() -> None:
                     token = current_hotel_id.set(hid)
                     try:
                         hdb = tenant_db(raw_db, hid)
+                        await expire_stale_holds(hdb)
                         await run_recovery_tick(hdb)
                         if _last_slot_regen_date.get(hid) != today_key:
                             await regenerate_all_restaurant_slots(hdb, days=14)

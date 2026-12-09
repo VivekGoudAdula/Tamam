@@ -105,6 +105,14 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["concierge_sessions"].create_index("updated_at", expireAfterSeconds=7 * 24 * 3600)
     await db["concierge_messages"].create_index([("hotel_id", 1), ("session_id", 1), ("created_at", 1)])
     await db["concierge_messages"].create_index("created_at", expireAfterSeconds=7 * 24 * 3600)
+    await db["bookings"].create_index([("hotel_id", 1), ("code", 1)], unique=True)
+    await db["bookings"].create_index([("hotel_id", 1), ("status", 1), ("hold_expires_at", 1)])
+    await db["bookings"].create_index([("hotel_id", 1), ("room_number", 1), ("check_in", 1), ("check_out", 1)])
+    await db["bookings"].create_index(
+        "token_hash",
+        unique=True,
+        partialFilterExpression={"token_hash": {"$type": "string"}},
+    )
     await db["sandbox_meta"].create_index(
         [("hotel_id", 1), ("key", 1)],
         unique=True,

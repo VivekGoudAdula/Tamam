@@ -11,9 +11,10 @@ import {
   Utensils,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { AskTamamWidget } from "../components/public/AskTamamWidget";
+import { BookingCheckoutModal, type AvailableRoomOption } from "../components/public/BookingCheckoutModal";
 import { LeadEnquiryModal } from "../components/public/LeadEnquiryModal";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
@@ -60,6 +61,31 @@ interface PublicHotelData {
   room_types: PublicRoomType[];
   restaurants: PublicRestaurant[];
   info_entries: PublicInfoEntry[];
+}
+
+interface AvailabilityRoomResult extends AvailableRoomOption {
+  id: string;
+  description: string;
+  capacity: number;
+  bed: string;
+  amenities: string[];
+  photos: string[];
+  fits_guests: boolean;
+  free_count: number;
+  available: boolean;
+}
+
+interface AvailabilityResponse {
+  check_in: string;
+  check_out: string;
+  nights: number;
+  adults: number;
+  children: number;
+  currency: string;
+  pay_at_hotel_enabled: boolean;
+  hold_minutes: number;
+  cancellation_policy_text: string;
+  room_types: AvailabilityRoomResult[];
 }
 
 function photoUrl(id: string, size: "thumb" | "medium" | "large" = "medium"): string {
@@ -154,18 +180,72 @@ function RoomPhotoCarousel({
  */
 export function PublicHotelPage() {
   const { slug = "" } = useParams<{ slug: string }>();
+  const [searchParams] = useSearchParams();
   const [hotel, setHotel] = useState<PublicHotelData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
-  const [checkIn, setCheckIn] = useState("");
-  const [checkOut, setCheckOut] = useState("");
-  const [adults, setAdults] = useState(2);
-  const [children, setChildren] = useState(0);
+  const [checkIn, setCheckIn] = useState(() => searchParams.get("check_in") || "");
+  const [checkOut, setCheckOut] = useState(() => searchParams.get("check_out") || "");
+  const [adults, setAdults] = useState(() => Math.max(1, Number(searchParams.get("adults") || 2)));
+  const [children, setChildren] = useState(() => Math.max(0, Number(searchParams.get("children") || 0)));
+
+  const [availability, setAvailability] = useState<AvailabilityResponse | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [selectedRoom, setSelectedRoom] = useState<AvailableRoomOption | null>(null);
 
   const [leadOpen, setLeadOpen] = useState(false);
   const [leadInitialMsg, setLeadInitialMsg] = useState("");
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const roomsSectionRef = useRef<HTMLElement>(null);
+
+  const runSearch = useCallback(
+    async (ci: string, co: string, ad: number, ch: number) => {
+      if (!ci || !co) {
+        setSearchError("Please select check-in and check-out dates.");
+        return;
+      }
+      setSearching(true);
+      setSearchError(null);
+      try {
+        const params = new URLSearchParams({
+          check_in: ci,
+          check_out: co,
+          adults: String(ad),
+          children: String(ch),
+        });
+        const res = await fetch(
+          `${API_URL}/public/hotels/${encodeURIComponent(slug)}/availability?${params.toString()}`,
+        );
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { detail?: string };
+          throw new Error(body.detail || `Search failed (${res.status})`);
+        }
+        const data = (await res.json()) as AvailabilityResponse;
+        setAvailability(data);
+        roomsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (err) {
+        setSearchError(err instanceof Error ? err.message : "Unable to check availability");
+      } finally {
+        setSearching(false);
+      }
+    },
+    [slug],
+  );
+
+  useEffect(() => {
+    const ci = searchParams.get("check_in");
+    const co = searchParams.get("check_out");
+    if (ci && co && hotel) {
+      void runSearch(
+        ci,
+        co,
+        Math.max(1, Number(searchParams.get("adults") || 2)),
+        Math.max(0, Number(searchParams.get("children") || 0)),
+      );
+    }
+  }, [hotel, runSearch, searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -330,7 +410,7 @@ export function PublicHotelPage() {
         </div>
       </section>
 
-      {/* Sticky Enquiry Search Bar */}
+      {/* Sticky Availability Search Bar */}
       <div className="sticky top-0 z-20 border-b border-gold-500/20 bg-navy-950/90 backdrop-blur-md">
         <div className="mx-auto grid max-w-6xl grid-cols-2 gap-2 px-4 py-3 sm:grid-cols-5 sm:items-end sm:gap-3 sm:px-6">
           <div>
@@ -381,19 +461,22 @@ export function PublicHotelPage() {
               className="mt-1 w-full rounded-xl border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
             />
           </div>
-          <div className="col-span-2 sm:col-span-1">
+          <div className="col-span-2 flex items-center gap-2 sm:col-span-1">
             <Button
               size="sm"
-              className="w-full"
-              onClick={() => {
-                setLeadInitialMsg("");
-                setLeadOpen(true);
-              }}
+              className="flex-1"
+              disabled={searching}
+              onClick={() => void runSearch(checkIn, checkOut, adults, children)}
             >
-              Enquire about these dates
+              {searching ? "Searching..." : "Search rooms"}
             </Button>
           </div>
         </div>
+        {searchError && (
+          <div className="mx-auto max-w-6xl px-4 pb-2.5 text-xs text-rose-300 sm:px-6">
+            {searchError}
+          </div>
+        )}
       </div>
 
       <main className="mx-auto max-w-6xl space-y-14 px-4 py-12 sm:px-6">
@@ -430,72 +513,147 @@ export function PublicHotelPage() {
           </section>
         )}
 
-        {/* Room Types */}
+        {/* Room Types / Live Availability Results */}
         {hotel.room_types.length > 0 && (
-          <section className="space-y-5">
-            <div>
-              <h2 className="font-display text-3xl font-semibold text-ivory">Rooms &amp; Suites</h2>
-              <p className="mt-1 text-sm text-slate-400">
-                Indicative starting nightly rates in {hotel.currency}. Direct booking opens soon.
-              </p>
+          <section ref={roomsSectionRef} className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="font-display text-3xl font-semibold text-ivory">Rooms &amp; Suites</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  {availability
+                    ? `Live availability for ${availability.check_in} → ${availability.check_out} (${availability.nights} nights)`
+                    : `Select dates above to check live availability and hold a room for 15 minutes.`}
+                </p>
+              </div>
+              {availability && (
+                <button
+                  type="button"
+                  onClick={() => setAvailability(null)}
+                  className="text-xs text-gold-300 hover:underline"
+                >
+                  Clear search
+                </button>
+              )}
             </div>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {hotel.room_types.map((rt) => (
-                <Card
-                  key={rt.id}
-                  tone="dark"
-                  className="flex flex-col overflow-hidden p-0"
-                >
-                  <RoomPhotoCarousel photos={rt.photos} roomName={rt.name} />
-                  <div className="flex flex-1 flex-col p-5">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-display text-2xl font-semibold text-ivory">{rt.name}</h3>
-                      {rt.rate_per_night > 0 && (
-                        <span className="shrink-0 rounded-full border border-gold-500/40 bg-gold-500/15 px-3 py-1 font-mono text-xs font-semibold text-gold-300">
-                          from {hotel.currency} {rt.rate_per_night.toLocaleString()}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-300">
-                      <span className="inline-flex items-center gap-1">
-                        <Users className="h-3.5 w-3.5 text-gold-300" />
-                        Up to {rt.capacity} guests
-                      </span>
-                      {rt.bed && (
-                        <span className="inline-flex items-center gap-1">
-                          <BedDouble className="h-3.5 w-3.5 text-gold-300" />
-                          {rt.bed}
-                        </span>
-                      )}
-                    </div>
-                    {rt.description && (
-                      <p className="mt-3 text-xs leading-relaxed text-slate-300">{rt.description}</p>
-                    )}
-                    {rt.amenities.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {rt.amenities.slice(0, 6).map((a) => (
-                          <Badge key={a} tone="neutral">
-                            {a}
-                          </Badge>
-                        ))}
+              {(availability ? availability.room_types : hotel.room_types).map((rt) => {
+                const availItem = availability ? (rt as AvailabilityRoomResult) : null;
+                const soldOut = availItem ? !availItem.available : false;
+                const nightly = availItem ? availItem.nightly_rate : (rt as PublicRoomType).rate_per_night;
+                return (
+                  <Card
+                    key={rt.id}
+                    tone="dark"
+                    className={`flex flex-col overflow-hidden p-0 ${soldOut ? "opacity-55" : ""}`}
+                  >
+                    <RoomPhotoCarousel photos={rt.photos} roomName={rt.name} />
+                    <div className="flex flex-1 flex-col p-5">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-display text-2xl font-semibold text-ivory">{rt.name}</h3>
+                        {nightly > 0 && (
+                          <span className="shrink-0 rounded-full border border-gold-500/40 bg-gold-500/15 px-3 py-1 font-mono text-xs font-semibold text-gold-300">
+                            {availItem
+                              ? `${availItem.currency} ${availItem.total.toLocaleString()} total`
+                              : `from ${hotel.currency} ${nightly.toLocaleString()}`}
+                          </span>
+                        )}
                       </div>
-                    )}
-                    <div className="mt-auto pt-4">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="w-full"
-                        onClick={() => {
-                          setLeadInitialMsg(`Enquiry regarding ${rt.name}`);
-                          setLeadOpen(true);
-                        }}
-                      >
-                        Enquire about {rt.name}
-                      </Button>
+                      <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-300">
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5 text-gold-300" />
+                          Up to {rt.capacity} guests
+                        </span>
+                        {rt.bed && (
+                          <span className="inline-flex items-center gap-1">
+                            <BedDouble className="h-3.5 w-3.5 text-gold-300" />
+                            {rt.bed}
+                          </span>
+                        )}
+                        {availItem && availItem.available && availItem.free_count <= 3 && (
+                          <Badge tone="warning">Only {availItem.free_count} left</Badge>
+                        )}
+                        {availItem && soldOut && (
+                          <Badge tone="danger">
+                            {availItem.fits_guests ? "Sold out" : `Max ${availItem.capacity} guests`}
+                          </Badge>
+                        )}
+                      </div>
+                      {rt.description && (
+                        <p className="mt-3 text-xs leading-relaxed text-slate-300">{rt.description}</p>
+                      )}
+                      {availItem && availItem.available && (
+                        <div className="mt-3 space-y-1 rounded-xl border border-gold-500/20 bg-navy-950/60 p-2.5 text-[11px] text-slate-300">
+                          <div className="flex justify-between">
+                            <span>
+                              {availItem.currency} {availItem.nightly_rate.toLocaleString()} ×{" "}
+                              {availItem.nights}n
+                            </span>
+                            <span className="font-mono">
+                              {availItem.currency} {availItem.subtotal.toLocaleString()}
+                            </span>
+                          </div>
+                          {availItem.tax_lines.map((t) => (
+                            <div key={t.name} className="flex justify-between text-slate-400">
+                              <span>
+                                {t.name} ({t.percent}%)
+                              </span>
+                              <span className="font-mono">
+                                {availItem.currency} {t.amount.toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                          {availItem.per_night_fee && (
+                            <div className="flex justify-between text-slate-400">
+                              <span>{availItem.per_night_fee.name}</span>
+                              <span className="font-mono">
+                                {availItem.currency}{" "}
+                                {availItem.per_night_fee.total_amount.toLocaleString()}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {rt.amenities.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {rt.amenities.slice(0, 6).map((a) => (
+                            <Badge key={a} tone="neutral">
+                              {a}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mt-auto pt-4">
+                        {availItem ? (
+                          <Button
+                            size="sm"
+                            disabled={soldOut}
+                            className="w-full"
+                            onClick={() => setSelectedRoom(availItem)}
+                          >
+                            {soldOut
+                              ? availItem.fits_guests
+                                ? "Sold out"
+                                : "Exceeds capacity"
+                              : `Hold room (${availability?.hold_minutes ?? 15} min)`}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="w-full"
+                            onClick={() => {
+                              setLeadInitialMsg(`Enquiry regarding ${rt.name}`);
+                              setLeadOpen(true);
+                            }}
+                          >
+                            Enquire about {rt.name}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                );
+              })}
             </div>
           </section>
         )}
@@ -628,6 +786,20 @@ export function PublicHotelPage() {
           </div>
         </div>
       )}
+
+      <BookingCheckoutModal
+        open={Boolean(selectedRoom)}
+        onClose={() => setSelectedRoom(null)}
+        slug={hotel.slug}
+        hotelName={hotel.name}
+        room={selectedRoom}
+        checkIn={availability?.check_in || checkIn}
+        checkOut={availability?.check_out || checkOut}
+        adults={availability?.adults || adults}
+        children={availability?.children || children}
+        policyText={availability?.cancellation_policy_text || ""}
+        holdMinutes={availability?.hold_minutes || 15}
+      />
 
       <LeadEnquiryModal
         open={leadOpen}

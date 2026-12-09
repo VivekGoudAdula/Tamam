@@ -4,6 +4,14 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 
+from app.booking_service import (
+    get_booking_settings,
+    get_manager_booking_detail,
+    list_manager_bookings,
+    manager_cancel_booking,
+    manager_release_hold,
+    update_booking_settings,
+)
 from app.db import db_manager
 from app.dependencies import ensure_not_support_view, get_user_tenant_db, require_role
 from app.public_service import (
@@ -19,6 +27,8 @@ from app.public_service import (
     upload_public_photo,
 )
 from app.schemas import (
+    BookingSettingsUpdateRequest,
+    ManagerBookingActionRequest,
     ManagerLeadUpdateRequest,
     PhotoReorderRequest,
     PublicPageSettingsUpdateRequest,
@@ -132,4 +142,77 @@ async def read_concierge_overview(current_user: ManagerUser) -> dict[str, Any]:
     """Return read-only concierge conversations and today's LLM calls vs daily budget."""
     return await get_manager_concierge_overview(
         db_manager.get_database(), get_user_tenant_db(current_user)
+    )
+
+
+@router.get("/booking-settings")
+async def read_booking_settings(current_user: ManagerUser) -> dict[str, Any]:
+    """Return per-hotel booking settings."""
+    return await get_booking_settings(get_user_tenant_db(current_user))
+
+
+@router.put("/booking-settings")
+async def save_booking_settings(
+    payload: BookingSettingsUpdateRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Update per-hotel booking settings."""
+    ensure_not_support_view(current_user)
+    return await update_booking_settings(
+        get_user_tenant_db(current_user), payload.model_dump(), actor_id=current_user.id
+    )
+
+
+@router.get("/bookings")
+async def get_bookings(
+    current_user: ManagerUser,
+    status_filter: Literal["held", "confirmed", "cancelled", "expired"] | None = Query(
+        default=None, alias="status"
+    ),
+    room_type: str | None = Query(default=None),
+    code: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+) -> list[dict[str, Any]]:
+    """List hotel bookings with filters."""
+    return await list_manager_bookings(
+        get_user_tenant_db(current_user),
+        status_filter=status_filter,
+        room_type=room_type,
+        code=code,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+@router.get("/bookings/{booking_id}")
+async def get_booking_detail(booking_id: str, current_user: ManagerUser) -> dict[str, Any]:
+    """Return booking details and audit trail."""
+    return await get_manager_booking_detail(get_user_tenant_db(current_user), booking_id)
+
+
+@router.post("/bookings/{booking_id}/release")
+async def release_hold(
+    booking_id: str, payload: ManagerBookingActionRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Release an active hold with required reason."""
+    ensure_not_support_view(current_user)
+    return await manager_release_hold(
+        get_user_tenant_db(current_user),
+        booking_id,
+        reason=payload.reason,
+        actor_id=current_user.id,
+    )
+
+
+@router.post("/bookings/{booking_id}/cancel")
+async def cancel_booking(
+    booking_id: str, payload: ManagerBookingActionRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Cancel a held or confirmed booking with required reason."""
+    ensure_not_support_view(current_user)
+    return await manager_cancel_booking(
+        get_user_tenant_db(current_user),
+        booking_id,
+        reason=payload.reason,
+        actor_id=current_user.id,
     )

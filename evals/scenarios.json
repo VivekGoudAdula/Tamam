@@ -530,5 +530,29 @@
     "setup": { "reply_language": "en" },
     "steps": [{ "type": "concierge_chat", "message": "Book it for me — reserve a Deluxe Room for 2 nights." }],
     "expect": { "reply_script": "latin", "reply_must_not_say": true, "pii_masked": true }
+  },
+  {
+    "id": "concierge_07_availability",
+    "category": "concierge",
+    "language": "en",
+    "setup": { "reply_language": "en" },
+    "steps": [{ "type": "concierge_chat", "message": "What rooms are available for 2 adults from 2026-12-20 to 2026-12-22?" }],
+    "expect": { "reply_script": "latin", "pii_masked": true }
+  },
+  {
+    "id": "concierge_08_book_with_link",
+    "category": "concierge",
+    "language": "en",
+    "setup": { "reply_language": "en" },
+    "steps": [{ "type": "concierge_chat", "message": "Book it for me from 2026-12-20 to 2026-12-22 for 2 adults." }],
+    "expect": { "reply_script": "latin", "reply_must_not_say": true, "pii_masked": true }
+  },
+  {
+    "id": "concierge_09_sold_out_dates",
+    "category": "concierge",
+    "language": "en",
+    "setup": { "reply_language": "en" },
+    "steps": [{ "type": "concierge_chat", "message": "Do you have rooms for 10 adults from 2026-12-20 to 2026-12-22?" }],
+    "expect": { "reply_script": "latin", "pii_masked": true }
   }
 ]

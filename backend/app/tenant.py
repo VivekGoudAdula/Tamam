@@ -36,6 +36,7 @@ TENANT_COLLECTIONS: frozenset[str] = frozenset(
         "concierge_sessions",
         "concierge_messages",
         "public_photos",
+        "bookings",
     }
 )
 

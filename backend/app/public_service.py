@@ -448,6 +448,50 @@ async def get_manager_concierge_overview(
 # ── Public Resolution & Data ────────────────────────────────────────────────
 
 
+async def list_published_hotels(raw_db: AsyncDatabase) -> list[dict[str, Any]]:
+    """Return public-safe summary cards for all active and published hotels."""
+    hotel_docs = await raw_db["hotels"].find({"status": "active"}, sort=[("name", 1)]).to_list(
+        length=100
+    )
+    items: list[dict[str, Any]] = []
+    for hotel_doc in hotel_docs:
+        hotel = serialize_hotel(hotel_doc)
+        tdb = tenant_db(raw_db, hotel["id"])
+        pub_settings = await tdb["settings"].find_one({"key": "public_page"}) or {}
+        if not pub_settings.get("published"):
+            continue
+        profile = await get_hotel_profile(tdb, hotel["id"])
+        hero_photo_id = pub_settings.get("hero_photo_id")
+        if not hero_photo_id:
+            first_photo = await tdb["public_photos"].find_one(
+                {}, sort=[("order", 1), ("created_at", 1)]
+            )
+            if first_photo:
+                hero_photo_id = str(first_photo["_id"])
+
+        rt_docs = await tdb["room_types"].find({}).to_list(length=100)
+        rates = [
+            float(r)
+            for rt in rt_docs
+            if (r := (rt.get("nightly_rate") if rt.get("nightly_rate") is not None else rt.get("rate_per_night")))
+            and float(r) > 0
+        ]
+        items.append(
+            {
+                "slug": hotel["slug"],
+                "name": profile.get("name", hotel["name"]),
+                "tagline": str(pub_settings.get("tagline") or ""),
+                "city": profile.get("city", ""),
+                "country": profile.get("country", ""),
+                "currency": profile.get("currency", "AED"),
+                "hero_photo_id": hero_photo_id,
+                "min_rate": min(rates) if rates else None,
+                "room_types_count": len(rt_docs),
+            }
+        )
+    return items
+
+
 async def resolve_published_hotel_by_slug(
     raw_db: AsyncDatabase, slug: str
 ) -> tuple[dict[str, Any], TenantDatabase, dict[str, Any]]:
@@ -476,7 +520,7 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
         for idx, p in enumerate(photos)
     ]
 
-    room_types_docs = await tdb["room_types"].find({}, sort=[("rate_per_night", 1), ("name", 1)]).to_list(
+    room_types_docs = await tdb["room_types"].find({}, sort=[("nightly_rate", 1), ("rate_per_night", 1), ("name", 1)]).to_list(
         length=100
     )
     room_types = [
@@ -487,7 +531,10 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
             "capacity": int(rt.get("capacity") or 2),
             "bed": rt.get("bed_type", ""),
             "amenities": rt.get("amenities") or [],
-            "rate_per_night": float(rt.get("rate_per_night") or 0),
+            "rate_per_night": float(
+                (rt.get("nightly_rate") if rt.get("nightly_rate") is not None else rt.get("rate_per_night"))
+                or 0
+            ),
             "photos": [str(pid) for pid in (rt.get("photos") or [])],
         }
         for rt in room_types_docs
