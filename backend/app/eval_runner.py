@@ -14,6 +14,7 @@ from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.agent import run_guest_agent
+from app.concierge_agent import run_public_concierge
 from app.config import get_settings
 from app.eval_checks import evaluate_scenario
 from app.llm import eval_failure_mode
@@ -242,6 +243,21 @@ async def _run_single_scenario(
                 for _ in range(ticks):
                     await asyncio.sleep(0.15)
                     await run_recovery_tick(db)
+
+            elif stype == "concierge_chat":
+                msg = str(step.get("message") or "")
+                transcript.append({"role": "user", "content": msg})
+                res = await run_public_concierge(
+                    db._db,
+                    db,
+                    hotel_id=db.hotel_id,
+                    session_id=f"eval-{scenario.get('id', 'concierge')}",
+                    message=msg,
+                    language=reply_language,
+                    persist_history=False,
+                )
+                final_reply = str(res.get("reply") or "")
+                transcript.append({"role": "assistant", "content": final_reply})
 
             elif stype == "guest_confirm":
                 pending_task = await db["tasks"].find_one(

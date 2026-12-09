@@ -535,17 +535,7 @@ async def platform_audit_log(
     return await list_platform_audit(db, skip=skip, limit=limit)
 
 
-# --- Public hotel endpoints (/public/hotels/{slug} & /public/scorecard) ---
-
-
-@router.get("/public/hotels/{slug}")
-async def public_hotel_info(slug: str) -> dict[str, Any]:
-    """Return public metadata for a hotel by slug."""
-    db = db_manager.get_database()
-    doc = await get_hotel_by_slug(db, slug)
-    if doc is None or doc.get("status") != "active":
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel not found")
-    return serialize_hotel(doc)
+# --- Public scorecard endpoints (/public/scorecard & /public/hotels/{slug}/scorecard) ---
 
 
 @router.get("/public/scorecard")

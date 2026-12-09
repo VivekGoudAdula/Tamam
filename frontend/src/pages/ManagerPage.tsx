@@ -8,9 +8,12 @@ import {
   ChevronRight,
   ClipboardList,
   FileSearch,
+  Globe,
+  Inbox,
   KeyRound,
   LogOut,
   Menu,
+  MessageSquare,
   UserCheck,
   Users,
   X,
@@ -21,8 +24,11 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertsTab } from "../components/manager/AlertsTab";
 import { ApprovalsTab } from "../components/manager/ApprovalsTab";
 import { AuditLogTab } from "../components/manager/AuditLogTab";
+import { ConciergeTab } from "../components/manager/ConciergeTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
+import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
+import { PublicPageTab } from "../components/manager/PublicPageTab";
 import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
 import { ScorecardTab } from "../components/manager/ScorecardTab";
 import { StayAccessTab } from "../components/manager/StayAccessTab";
@@ -38,6 +44,9 @@ type ManagerTab =
   | "stay-access"
   | "team"
   | "hotel-setup"
+  | "public-page"
+  | "leads"
+  | "concierge"
   | "approvals"
   | "alerts"
   | "scorecard"
@@ -198,6 +207,14 @@ export function ManagerPage() {
         { key: "hotel-setup" as const, label: "Hotel setup", icon: Building2 },
         { key: "approvals" as const, label: "Approvals", icon: UserCheck, badge: pendingApprovals },
         { key: "alerts" as const, label: "Emergency alerts", icon: AlertOctagon, badge: alerts.length, danger: true },
+      ],
+    },
+    {
+      label: "Public & Concierge",
+      items: [
+        { key: "public-page" as const, label: "Public page", icon: Globe },
+        { key: "leads" as const, label: "Leads inbox", icon: Inbox },
+        { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
       ],
     },
     {
@@ -380,6 +397,9 @@ export function ManagerPage() {
                 <ApprovalsTab onPendingCountChange={setPendingApprovals} />
               )}
               {activeTab === "alerts" && <AlertsTab onAlertsChanged={() => void pollStatus()} />}
+              {activeTab === "public-page" && <PublicPageTab />}
+              {activeTab === "leads" && <LeadsInboxTab />}
+              {activeTab === "concierge" && <ConciergeTab />}
               {activeTab === "scorecard" && <ScorecardTab />}
               {activeTab === "roi" && <RoiCalculatorTab />}
               {activeTab === "audit" && <AuditLogTab />}

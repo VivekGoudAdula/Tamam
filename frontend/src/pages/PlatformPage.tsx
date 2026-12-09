@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Cpu,
+  ExternalLink,
   FileSearch,
   KeyRound,
   LogOut,
@@ -726,6 +727,15 @@ export function PlatformPage() {
                 </div>
               </div>
             </div>
+
+            {detail.hotel.status === "active" && (
+              <a href={`/h/${detail.hotel.slug}`} target="_blank" rel="noreferrer" className="block">
+                <Button variant="secondary" className="w-full">
+                  <ExternalLink className="h-4 w-4" />
+                  <span>See hotel page (/h/{detail.hotel.slug})</span>
+                </Button>
+              </a>
+            )}
 
             {credBanner && (
               <div className="rounded-xl border border-gold-500/50 bg-navy-950 p-3">

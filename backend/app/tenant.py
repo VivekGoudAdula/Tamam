@@ -32,6 +32,10 @@ TENANT_COLLECTIONS: frozenset[str] = frozenset(
         "staff_notifications",
         "sandbox_meta",
         "hotel_info",
+        "public_leads",
+        "concierge_sessions",
+        "concierge_messages",
+        "public_photos",
     }
 )
 

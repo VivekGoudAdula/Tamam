@@ -142,6 +142,7 @@ interface HotelInfoRow {
   title: string;
   text: string;
   language: string;
+  public?: boolean;
 }
 
 interface CsvPreviewResult {
@@ -302,6 +303,7 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
   const [infoTitle, setInfoTitle] = useState("");
   const [infoText, setInfoText] = useState("");
   const [infoLang, setInfoLang] = useState("en");
+  const [infoPublic, setInfoPublic] = useState(true);
 
   // CSV Import modal
   const [csvTarget, setCsvTarget] = useState<"rooms" | "inventory" | null>(null);
@@ -716,6 +718,7 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
         title: infoTitle.trim(),
         text: infoText.trim(),
         language: infoLang.trim().toLowerCase(),
+        public: infoPublic,
       };
       if (editingInfo) {
         await apiRequest(`/manager/hotel-setup/info/${editingInfo.id}`, {
@@ -1634,6 +1637,7 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                 setInfoTitle("");
                 setInfoText("");
                 setInfoLang(profile?.default_reply_language || "en");
+                setInfoPublic(true);
                 setInfoOpen(true);
               }}
             >
@@ -1654,6 +1658,9 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-navy-950">{entry.title}</span>
                       <Badge tone="gold">{entry.language}</Badge>
+                      <Badge tone={entry.public !== false ? "success" : "neutral"}>
+                        {entry.public !== false ? "Public" : "Internal"}
+                      </Badge>
                     </div>
                     <p className="mt-1 whitespace-pre-wrap text-muted">{entry.text}</p>
                   </div>
@@ -1666,6 +1673,7 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                         setInfoTitle(entry.title);
                         setInfoText(entry.text);
                         setInfoLang(entry.language);
+                        setInfoPublic(entry.public !== false);
                         setInfoOpen(true);
                       }}
                     >
@@ -1904,6 +1912,15 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
               className="w-full rounded-xl border border-gold-500/25 bg-navy-950 p-2.5 text-xs text-ivory"
             />
           </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={infoPublic}
+              onChange={(e) => setInfoPublic(e.target.checked)}
+              className="h-4 w-4 accent-gold-500"
+            />
+            <span>Show on public hotel page &amp; Ask Tamam concierge</span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" disabled={submittingModal} onClick={() => setInfoOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={submittingModal}>

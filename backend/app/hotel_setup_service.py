@@ -993,6 +993,7 @@ async def create_hotel_info(
         "title": payload["title"].strip(),
         "text": payload["text"].strip(),
         "language": payload["language"].strip().lower(),
+        "public": bool(payload.get("public", True)),
         "created_at": datetime.now(UTC),
     }
     res = await db["hotel_info"].insert_one(doc)
@@ -1023,6 +1024,7 @@ async def update_hotel_info(
                 "title": payload["title"].strip(),
                 "text": payload["text"].strip(),
                 "language": payload["language"].strip().lower(),
+                "public": bool(payload.get("public", True)),
                 "updated_at": datetime.now(UTC),
             }
         },

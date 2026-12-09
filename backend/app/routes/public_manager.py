@@ -1,0 +1,135 @@
+"""Manager routes for Public Page settings, 3-size WebP gallery, Leads inbox, and Concierge logs."""
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+
+from app.db import db_manager
+from app.dependencies import ensure_not_support_view, get_user_tenant_db, require_role
+from app.public_service import (
+    delete_public_photo,
+    download_manager_public_photo,
+    get_manager_concierge_overview,
+    get_public_page_settings,
+    list_manager_leads,
+    reorder_public_photos,
+    reveal_lead_email,
+    update_manager_lead,
+    update_public_page_settings,
+    upload_public_photo,
+)
+from app.schemas import (
+    ManagerLeadUpdateRequest,
+    PhotoReorderRequest,
+    PublicPageSettingsUpdateRequest,
+    UserOut,
+)
+
+router = APIRouter(prefix="/manager", tags=["public-manager"])
+
+ManagerUser = Annotated[UserOut, Depends(require_role("manager"))]
+
+
+@router.get("/public-page")
+async def read_public_page(current_user: ManagerUser) -> dict[str, Any]:
+    """Return manager's public page settings and gallery."""
+    return await get_public_page_settings(get_user_tenant_db(current_user))
+
+
+@router.put("/public-page")
+async def save_public_page(
+    payload: PublicPageSettingsUpdateRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Update publish toggle, tagline, about, hero photo, and daily AI budget."""
+    ensure_not_support_view(current_user)
+    return await update_public_page_settings(
+        get_user_tenant_db(current_user), payload.model_dump(), actor_id=current_user.id
+    )
+
+
+@router.post("/public-page/photos", status_code=status.HTTP_201_CREATED)
+async def add_public_photo(
+    current_user: ManagerUser, file: UploadFile = File(...)
+) -> dict[str, Any]:
+    """Upload a gallery photo resized to 3 WebP variants (<=200KB each)."""
+    ensure_not_support_view(current_user)
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
+    return await upload_public_photo(
+        get_user_tenant_db(current_user),
+        file.filename or "gallery.webp",
+        raw_bytes,
+        actor_id=current_user.id,
+    )
+
+
+@router.put("/public-page/photos/reorder")
+async def reorder_gallery(
+    payload: PhotoReorderRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Reorder public gallery photos."""
+    ensure_not_support_view(current_user)
+    return await reorder_public_photos(
+        get_user_tenant_db(current_user), payload.photo_ids, actor_id=current_user.id
+    )
+
+
+@router.get("/public-page/photos/{photo_id}")
+async def preview_public_photo(
+    photo_id: str,
+    current_user: ManagerUser,
+    size: Literal["thumb", "medium", "large"] = Query(default="medium"),
+) -> Response:
+    """Serve a gallery photo for manager preview even when unpublished."""
+    result = await download_manager_public_photo(get_user_tenant_db(current_user), photo_id, size=size)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+    data, content_type = result
+    return Response(content=data, media_type=content_type)
+
+
+@router.delete("/public-page/photos/{photo_id}")
+async def remove_public_photo(photo_id: str, current_user: ManagerUser) -> dict[str, Any]:
+    """Delete a gallery photo and its 3 WebP variants."""
+    ensure_not_support_view(current_user)
+    return await delete_public_photo(
+        get_user_tenant_db(current_user), photo_id, actor_id=current_user.id
+    )
+
+
+@router.get("/leads")
+async def get_leads(
+    current_user: ManagerUser,
+    status_filter: Literal["new", "contacted", "closed"] | None = Query(default=None, alias="status"),
+) -> list[dict[str, Any]]:
+    """Return hotel leads with masked emails."""
+    return await list_manager_leads(get_user_tenant_db(current_user), status_filter)
+
+
+@router.post("/leads/{lead_id}/reveal")
+async def reveal_lead(lead_id: str, current_user: ManagerUser) -> dict[str, str]:
+    """Audited reveal of a lead's full email address."""
+    ensure_not_support_view(current_user)
+    return await reveal_lead_email(
+        get_user_tenant_db(current_user), lead_id, actor_id=current_user.id
+    )
+
+
+@router.patch("/leads/{lead_id}")
+async def patch_lead(
+    lead_id: str, payload: ManagerLeadUpdateRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Update lead status and manager notes."""
+    ensure_not_support_view(current_user)
+    return await update_manager_lead(
+        get_user_tenant_db(current_user), lead_id, payload.model_dump(), actor_id=current_user.id
+    )
+
+
+@router.get("/concierge")
+async def read_concierge_overview(current_user: ManagerUser) -> dict[str, Any]:
+    """Return read-only concierge conversations and today's LLM calls vs daily budget."""
+    return await get_manager_concierge_overview(
+        db_manager.get_database(), get_user_tenant_db(current_user)
+    )
