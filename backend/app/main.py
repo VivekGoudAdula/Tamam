@@ -5,8 +5,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 
 from app.config import get_settings
 from app.db import db_manager
@@ -54,6 +56,16 @@ app.include_router(guest.router)
 app.include_router(manager.router)
 app.include_router(hotel_setup.router)
 app.include_router(platform.router)
+
+
+@app.exception_handler(ServerSelectionTimeoutError)
+@app.exception_handler(AutoReconnect)
+async def mongo_unavailable_handler(_request: Request, _exc: Exception) -> JSONResponse:
+    """Return a clean 503 response when MongoDB Atlas is temporarily unreachable."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database temporarily unreachable. Please check your internet connection and retry."},
+    )
 
 
 @app.get("/health")

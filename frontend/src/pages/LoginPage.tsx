@@ -74,17 +74,28 @@ export function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center bg-navy-950 p-6 text-ivory">
-      <div className="mb-6 flex items-baseline gap-2.5">
-        <Link to="/" className="font-display text-3xl font-semibold tracking-tight text-ivory">
-          Tamam
-        </Link>
-        <span lang="ar" dir="rtl" className="font-arabic text-lg text-gold-300">
-          تمام
-        </span>
-      </div>
+    <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-navy-950 p-6 text-ivory">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-20">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+          <Link to="/" className="pointer-events-auto flex items-baseline gap-2.5">
+            <span className="font-display text-2xl font-semibold tracking-tight text-ivory">
+              Tamam
+            </span>
+            <span lang="ar" dir="rtl" className="font-arabic text-base text-gold-300">
+              تمام
+            </span>
+          </Link>
+        </div>
+      </header>
 
-      <Card tone="dark" className="card-gold-glow w-full max-w-sm">
+      <img
+        src="/loginbg.png"
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-0 left-0 z-0 h-auto w-[clamp(320px,54vw,860px)] select-none object-contain object-bottom opacity-95"
+      />
+
+      <Card tone="dark" className="card-gold-glow relative z-10 w-full max-w-sm md:ml-auto md:mr-[10vw] lg:mr-[14vw]">
         <div className="grid grid-cols-2 gap-1 rounded-full border border-gold-500/20 bg-navy-950/70 p-1">
           <button
             type="button"
