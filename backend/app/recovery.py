@@ -8,6 +8,7 @@ from typing import Any
 from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 
 from app.db import db_manager
 from app.notifications import notify_staff
@@ -648,6 +649,8 @@ async def recovery_worker_loop() -> None:
                         if _last_slot_regen_date.get(hid) != today_key:
                             await regenerate_all_restaurant_slots(hdb, days=14)
                             _last_slot_regen_date[hid] = today_key
+                    except (AutoReconnect, ServerSelectionTimeoutError) as exc:
+                        logger.warning("Recovery worker skipped tick for hotel %s (transient MongoDB reconnect: %s)", hid, exc)
                     except Exception:
                         logger.exception("Recovery worker tick failed for hotel %s", hid)
                     finally:

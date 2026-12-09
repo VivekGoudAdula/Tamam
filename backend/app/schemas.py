@@ -397,6 +397,7 @@ class HotelInfoRequest(BaseModel):
     title: str = Field(min_length=2, max_length=120)
     text: str = Field(min_length=2, max_length=4000)
     language: str = Field(default="en", min_length=2, max_length=10)
+    public: bool = True
 
 
 class CsvImportCommitRequest(BaseModel):
@@ -416,3 +417,47 @@ class ForgotPasswordRequest(BaseModel):
     """Payload for POST /auth/forgot-password."""
 
     email: EmailStr
+
+
+class PublicPageSettingsUpdateRequest(BaseModel):
+    """Manager settings for the hotel's public landing page and AI budget."""
+
+    published: bool = False
+    tagline: str = Field(default="", max_length=160)
+    about: str = Field(default="", max_length=2500)
+    hero_photo_id: str | None = Field(default=None, max_length=64)
+    daily_ai_budget: int = Field(default=300, ge=1, le=5000)
+
+
+class PhotoReorderRequest(BaseModel):
+    """Ordered list of public gallery photo IDs."""
+
+    photo_ids: list[str] = Field(min_length=0, max_length=12)
+
+
+class PublicLeadCreateRequest(BaseModel):
+    """Public enquiry / lead submission from /h/:slug."""
+
+    name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    phone: str | None = Field(default=None, max_length=40)
+    message: str = Field(min_length=2, max_length=1500)
+    check_in: str | None = Field(default=None, max_length=30)
+    check_out: str | None = Field(default=None, max_length=30)
+    guests: int | None = Field(default=None, ge=1, le=20)
+    consent: Literal[True]
+
+
+class ManagerLeadUpdateRequest(BaseModel):
+    """Manager update to a lead's status and internal notes."""
+
+    status: Literal["new", "contacted", "closed"]
+    notes: str = Field(default="", max_length=2000)
+
+
+class PublicConciergeRequest(BaseModel):
+    """Visitor message to the read-only Ask Tamam concierge."""
+
+    session_id: str = Field(min_length=6, max_length=80)
+    message: str = Field(min_length=1, max_length=500)
+    language: Literal["en", "ar", "hi", "ru"] = "en"

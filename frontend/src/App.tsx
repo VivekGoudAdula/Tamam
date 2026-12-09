@@ -8,6 +8,7 @@ import { LandingPage } from "./pages/LandingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ManagerPage } from "./pages/ManagerPage";
 import { PlatformPage } from "./pages/PlatformPage";
+import { PublicHotelPage } from "./pages/PublicHotelPage";
 import { StaffPage } from "./pages/StaffPage";
 import { StayLinkPage } from "./pages/StayLinkPage";
 
@@ -21,7 +22,7 @@ export function App() {
         <AuthProvider>
           <Routes>
             <Route path="/" element={<LandingPage />} />
-            <Route path="/h/:slug" element={<LandingPage />} />
+            <Route path="/h/:slug" element={<PublicHotelPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/h/:slug/login" element={<LoginPage />} />
             <Route
