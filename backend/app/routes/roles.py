@@ -5,8 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.db import db_manager
-from app.dependencies import require_role
+from app.dependencies import get_user_tenant_db, require_role
 from app.notifications import list_staff_notifications, mark_notification_read
 from app.schemas import StaffAvailabilityActionRequest, UserOut
 from app.staff_service import (
@@ -91,7 +90,7 @@ async def get_staff_availability(
     current_user: Annotated[UserOut, Depends(require_role("staff"))],
 ) -> dict[str, Any]:
     """Return the logged-in staff member's live availability, shift toggle, and capacity."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
     if staff_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found")
@@ -104,7 +103,7 @@ async def update_staff_availability(
     current_user: Annotated[UserOut, Depends(require_role("staff"))],
 ) -> dict[str, Any]:
     """Toggle Start shift / Break / End shift for the logged-in staff member."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
     if staff_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found")
@@ -137,7 +136,7 @@ async def get_staff_notifications(
     current_user: Annotated[UserOut, Depends(require_role("staff"))],
 ) -> list[dict[str, Any]]:
     """Return recent notifications (new tasks, reminders, escalations) for the logged-in staff."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
     if staff_doc is None:
         return []
@@ -150,7 +149,7 @@ async def read_staff_notification(
     current_user: Annotated[UserOut, Depends(require_role("staff"))],
 ) -> dict[str, bool]:
     """Mark a staff notification as read."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
     if staff_doc is None:
         return {"ok": False}
@@ -164,7 +163,7 @@ async def subscribe_staff_push(
     current_user: Annotated[UserOut, Depends(require_role("staff"))],
 ) -> dict[str, bool]:
     """Store a Web Push subscription for the logged-in staff device."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
     if staff_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff profile not found")

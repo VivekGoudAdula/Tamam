@@ -87,6 +87,14 @@ def match_restricted_action(text: str) -> tuple[str, str] | None:
     return None
 
 
+async def is_action_approval_required(db: Any, action_type: str) -> bool:
+    """Check hotel approval_rules toggles; defaults to True if not explicitly disabled."""
+    doc = await db["settings"].find_one({"key": "approval_rules"})
+    if doc and isinstance(doc.get("rules"), dict) and action_type in doc["rules"]:
+        return bool(doc["rules"][action_type])
+    return True
+
+
 def get_rule_for_action_type(action_type: str) -> str:
     """Return the human-readable rule description for a restricted action_type."""
     for rule_action, rule_desc, _ in RESTRICTED_ACTION_RULES:

@@ -1,21 +1,32 @@
-"""Authentication endpoints for staff/manager login and guest stay access."""
+"""Authentication endpoints for staff/manager/super_admin login and guest stay access."""
 
 import time
 from collections import defaultdict
-from datetime import UTC, datetime
-from typing import Annotated
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
 
 from bson import ObjectId
-from bson.errors import InvalidId
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.config import get_settings
 from app.db import db_manager
 from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_current_user
+from app.email_service import queue_invite_email
+from app.platform import (
+    find_reservation_for_login,
+    find_user_by_email,
+    find_user_by_id,
+    find_user_by_invite_token,
+    get_hotel_by_id,
+    get_hotel_by_slug,
+    record_platform_audit,
+    update_user_by_id,
+)
+from app.safety import mask_email
 from app.schemas import (
     AcceptInviteRequest,
     ChangePasswordRequest,
-    DemoLoginRequest,
+    ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
     StayLoginRequest,
@@ -24,18 +35,15 @@ from app.schemas import (
 from app.security import (
     create_access_token,
     create_stay_access_token,
+    generate_invite_token,
     hash_password,
     verify_password,
     verify_stay_qr_token,
 )
 from app.task_service import record_audit_event
+from app.tenant import tenant_db
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-DEMO_EMAILS = {
-    "staff": "housekeeping@tamam.hotel",
-    "manager": "manager@tamam.hotel",
-}
 
 STAY_RATE_MAX = 10
 STAY_RATE_WINDOW_SEC = 60.0
@@ -69,31 +77,50 @@ def _mask_booking_code(code: str | None) -> str:
 
 @router.post("/login", response_model=LoginResponse)
 async def login(payload: LoginRequest) -> LoginResponse:
-    """Authenticate a staff or manager user by email and password and issue an 8-hour JWT."""
-    normalized_email = payload.email.strip().lower()
+    """Authenticate a super_admin, manager, or staff user and issue a JWT."""
     db = db_manager.get_database()
-    user_doc = await db["users"].find_one({"email": normalized_email})
+    user_doc = await find_user_by_email(db, payload.email)
 
     if (
         user_doc is None
         or user_doc.get("role") == "guest"
+        or not user_doc.get("password_hash")
         or not verify_password(payload.password, user_doc["password_hash"])
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
-    if user_doc.get("active") is False:
+    if user_doc.get("status") == "deactivated" or user_doc.get("active") is False:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is deactivated. Please contact your manager.",
+            detail="Account is inactive or awaiting invite activation. Please check your invite email or contact your manager.",
         )
 
-    token = create_access_token(user_id=str(user_doc["_id"]), role=user_doc["role"])
+    role = user_doc["role"]
+    hotel_id = user_doc.get("hotel_id")
+    if role != "super_admin":
+        if not isinstance(hotel_id, str) or not hotel_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is not assigned to an active hotel.",
+            )
+        hotel_doc = await get_hotel_by_id(db, hotel_id)
+        if hotel_doc is None or hotel_doc.get("status") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Hotel access is currently suspended.",
+            )
+
+    token = create_access_token(
+        user_id=str(user_doc["_id"]),
+        role=role,
+        hotel_id=hotel_id if role != "super_admin" else None,
+    )
     return LoginResponse(
         access_token=token,
         name=user_doc["name"],
-        role=user_doc["role"],
+        role=role,
         must_change_password=bool(user_doc.get("must_change_password", False)),
     )
 
@@ -103,14 +130,14 @@ async def change_password(
     payload: ChangePasswordRequest,
     current_user: Annotated[UserOut, Depends(get_current_user)],
 ) -> dict[str, bool]:
-    """Allow an authenticated staff or manager user to set a new password."""
+    """Allow an authenticated staff, manager, or super_admin user to set a new password."""
     if current_user.role == "guest":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Stay sessions do not use passwords",
         )
     db = db_manager.get_database()
-    user_doc = await db["users"].find_one({"_id": ObjectId(current_user.id)})
+    user_doc = await find_user_by_id(db, current_user.id)
     if user_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
@@ -123,41 +150,93 @@ async def change_password(
                 detail="Current password is incorrect",
             )
 
-    await db["users"].update_one(
-        {"_id": user_doc["_id"]},
+    await update_user_by_id(
+        db,
+        user_doc["_id"],
         {
-            "$set": {
-                "password_hash": hash_password(payload.new_password),
-                "must_change_password": False,
-                "invite_token": None,
-                "invite_expires_at": None,
-            }
+            "password_hash": hash_password(payload.new_password),
+            "must_change_password": False,
+            "invite_token": None,
+            "invite_expires_at": None,
         },
     )
-    await record_audit_event(
-        db,
-        actor_id=current_user.id,
-        actor_role=current_user.role,
-        actor_type="user",
-        action="staff.password_changed",
-        task_id=current_user.id,
-        status_before=None,
-        status_after="active",
-        note=f"Password updated by {current_user.name}",
-    )
+    if current_user.hotel_id:
+        await record_audit_event(
+            tenant_db(db, current_user.hotel_id),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            actor_type="user",
+            action="staff.password_changed",
+            task_id=current_user.id,
+            status_before=None,
+            status_after="active",
+            note=f"Password updated by {current_user.name}",
+        )
+    else:
+        await record_platform_audit(
+            db,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="super_admin.password_changed",
+            note="Super admin password updated",
+        )
     return {"ok": True}
+
+
+def _validate_password_strength(password: str) -> None:
+    """Enforce minimum password strength: 8+ chars with at least one letter and one digit."""
+    if len(password) < 8 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters and include a letter and a number",
+        )
+
+
+@router.get("/invite-info")
+async def get_invite_info(token: str = Query(..., min_length=8)) -> dict[str, Any]:
+    """Validate an invite or reset token before displaying the set-password form."""
+    db = db_manager.get_database()
+    now = datetime.now(UTC)
+    user_doc = await find_user_by_invite_token(db, token)
+    if user_doc is None or user_doc.get("status") == "deactivated":
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This link has expired or has already been used. Ask your manager to resend.",
+        )
+    expires_at = user_doc.get("invite_expires_at")
+    if isinstance(expires_at, datetime):
+        exp_utc = expires_at.replace(tzinfo=UTC) if expires_at.tzinfo is None else expires_at
+        if now > exp_utc:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="This link has expired or has already been used. Ask your manager to resend.",
+            )
+    hotel_name = "Tamam"
+    if user_doc.get("hotel_id"):
+        hotel_doc = await get_hotel_by_id(db, str(user_doc["hotel_id"]))
+        if hotel_doc:
+            hotel_name = hotel_doc.get("name", hotel_name)
+    return {
+        "valid": True,
+        "purpose": user_doc.get("invite_purpose", "invite"),
+        "name": user_doc.get("name", ""),
+        "role": user_doc.get("role", "staff"),
+        "email_masked": mask_email(user_doc.get("email", "")),
+        "hotel_name": hotel_name,
+    }
 
 
 @router.post("/accept-invite", response_model=LoginResponse)
 async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
-    """Activate an invited staff account by setting its password from a one-time invite token."""
+    """Activate an invited account or complete a password reset from a single-use token."""
+    _validate_password_strength(payload.password)
     db = db_manager.get_database()
     now = datetime.now(UTC)
-    user_doc = await db["users"].find_one({"invite_token": payload.token.strip()})
-    if user_doc is None or user_doc.get("active") is False:
+    user_doc = await find_user_by_invite_token(db, payload.token)
+    if user_doc is None or user_doc.get("status") == "deactivated":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired invite link",
+            detail="This link has expired or has already been used. Ask your manager to resend.",
         )
     expires_at = user_doc.get("invite_expires_at")
     if isinstance(expires_at, datetime):
@@ -165,38 +244,132 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
         if now > exp_utc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired invite link",
+                detail="This link has expired or has already been used. Ask your manager to resend.",
             )
 
-    await db["users"].update_one(
-        {"_id": user_doc["_id"]},
+    hotel_id = user_doc.get("hotel_id")
+    if user_doc["role"] != "super_admin":
+        hotel_doc = await get_hotel_by_id(db, str(hotel_id or ""))
+        if hotel_doc is None or hotel_doc.get("status") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Hotel access is currently suspended.",
+            )
+
+    purpose = user_doc.get("invite_purpose", "invite")
+    await update_user_by_id(
+        db,
+        user_doc["_id"],
         {
-            "$set": {
-                "password_hash": hash_password(payload.password),
-                "must_change_password": False,
-                "invite_token": None,
-                "invite_expires_at": None,
-            }
+            "password_hash": hash_password(payload.password),
+            "status": "active",
+            "active": True,
+            "must_change_password": False,
+            "invite_token": None,
+            "invite_token_hash": None,
+            "invite_purpose": None,
+            "invite_expires_at": None,
         },
     )
-    await record_audit_event(
-        db,
-        actor_id=str(user_doc["_id"]),
-        actor_role=user_doc["role"],
-        actor_type="user",
-        action="staff.invite_accepted",
-        task_id=str(user_doc["_id"]),
-        status_before="invited",
-        status_after="active",
-        note=f"Invite accepted by {user_doc['name']}",
+    masked = mask_email(user_doc.get("email", ""))
+    if hotel_id:
+        tdb = tenant_db(db, hotel_id)
+        if user_doc["role"] == "staff":
+            await tdb["staff"].update_one(
+                {"email": user_doc["email"]},
+                {"$set": {"active": True}},
+            )
+        await record_audit_event(
+            tdb,
+            actor_id=str(user_doc["_id"]),
+            actor_role=user_doc["role"],
+            actor_type="user",
+            action="password.reset" if purpose == "reset" else "invite.accepted",
+            task_id=str(user_doc["_id"]),
+            status_before="invited" if purpose != "reset" else "reset_pending",
+            status_after="active",
+            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
+        )
+    else:
+        await record_platform_audit(
+            db,
+            actor_id=str(user_doc["_id"]),
+            actor_email=masked,
+            action="password.reset" if purpose == "reset" else "invite.accepted",
+            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
+        )
+
+    token = create_access_token(
+        user_id=str(user_doc["_id"]),
+        role=user_doc["role"],
+        hotel_id=hotel_id,
     )
-    token = create_access_token(user_id=str(user_doc["_id"]), role=user_doc["role"])
     return LoginResponse(
         access_token=token,
         name=user_doc["name"],
         role=user_doc["role"],
         must_change_password=False,
     )
+
+
+@router.post("/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, request: Request) -> dict[str, str]:
+    """Email a 1h password reset link; always returns an identical generic response."""
+    client_ip = request.client.host if request.client else "unknown"
+    email = payload.email.strip().lower()
+    if _is_rate_limited(_ip_attempts, f"fp:{client_ip}") or _is_rate_limited(_code_attempts, f"fp:{email}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please try again in a minute.",
+        )
+
+    generic_msg = {"message": "If an account exists for that email, a password reset link has been sent."}
+    db = db_manager.get_database()
+    user_doc = await find_user_by_email(db, email)
+    if (
+        user_doc is None
+        or user_doc.get("role") == "guest"
+        or user_doc.get("status") == "deactivated"
+    ):
+        return generic_msg
+
+    hotel_id = user_doc.get("hotel_id")
+    hotel_name = "Tamam"
+    hotel_slug: str | None = None
+    if hotel_id:
+        hotel_doc = await get_hotel_by_id(db, str(hotel_id))
+        if hotel_doc is None or hotel_doc.get("status") != "active":
+            return generic_msg
+        hotel_name = hotel_doc.get("name", hotel_name)
+        hotel_slug = hotel_doc.get("slug")
+
+    now = datetime.now(UTC)
+    raw_token, token_hash = generate_invite_token()
+    await update_user_by_id(
+        db,
+        user_doc["_id"],
+        {
+            "invite_token_hash": token_hash,
+            "invite_purpose": "reset",
+            "invite_expires_at": now + timedelta(hours=1),
+            "invite_sent_at": now,
+            "email_status": "queued",
+            "email_error": None,
+        },
+    )
+    queue_invite_email(
+        user_id=str(user_doc["_id"]),
+        hotel_id=hotel_id,
+        hotel_name=hotel_name,
+        hotel_slug=hotel_slug,
+        role=user_doc["role"],
+        to_email=email,
+        recipient_name=user_doc.get("name", ""),
+        token=raw_token,
+        expires_hours=1,
+        purpose="reset",
+    )
+    return generic_msg
 
 
 @router.post("/stay-login", response_model=LoginResponse)
@@ -212,6 +385,16 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
         )
 
     db = db_manager.get_database()
+    scoped_hotel_id: str | None = None
+    if payload.hotel_slug:
+        hotel = await get_hotel_by_slug(db, payload.hotel_slug)
+        if hotel is None or hotel.get("status") != "active":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=GENERIC_STAY_ERROR,
+            )
+        scoped_hotel_id = str(hotel["_id"])
+
     res_doc = None
     method = "code"
 
@@ -220,17 +403,16 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
         parsed = verify_stay_qr_token(payload.token)
         if parsed is not None:
             res_id, stay_nonce = parsed
-            try:
-                res_oid = ObjectId(res_id)
-                candidate = await db["reservations"].find_one({"_id": res_oid})
-                if candidate and candidate.get("stay_nonce") == stay_nonce:
-                    res_doc = candidate
-            except InvalidId:
-                res_doc = None
+            candidate = await find_reservation_for_login(
+                db, reservation_id=res_id, hotel_id=scoped_hotel_id
+            )
+            if candidate and candidate.get("stay_nonce") == stay_nonce:
+                res_doc = candidate
     elif payload.booking_code and payload.last_name:
-        normalized_code = payload.booking_code.strip().upper()
         normalized_last = payload.last_name.strip().lower()
-        candidate = await db["reservations"].find_one({"booking_code": normalized_code})
+        candidate = await find_reservation_for_login(
+            db, booking_code=payload.booking_code, hotel_id=scoped_hotel_id
+        )
         if candidate and normalized_last:
             parts = candidate.get("guest_name", "").strip().split()
             actual_last = parts[-1].lower() if parts else ""
@@ -238,6 +420,14 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
                 res_doc = candidate
 
     if res_doc is None or res_doc.get("status") not in ACTIVE_STAY_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=GENERIC_STAY_ERROR,
+        )
+
+    hotel_id = str(res_doc.get("hotel_id") or "")
+    hotel_doc = await get_hotel_by_id(db, hotel_id)
+    if hotel_doc is None or hotel_doc.get("status") != "active":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=GENERIC_STAY_ERROR,
@@ -252,10 +442,12 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
 
     reservation_id = str(res_doc["_id"])
     stay_nonce = str(res_doc.get("stay_nonce") or reservation_id)
-    token = create_stay_access_token(reservation_id, stay_nonce, stay_expires_at)
+    token = create_stay_access_token(
+        reservation_id, stay_nonce, stay_expires_at, hotel_id=hotel_id
+    )
 
     await record_audit_event(
-        db,
+        tenant_db(db, hotel_id),
         actor_id=reservation_id,
         actor_role="guest",
         actor_type="user",
@@ -282,62 +474,3 @@ async def read_current_user(
 ) -> UserOut:
     """Return the authenticated user's or stay's profile without sensitive fields."""
     return current_user
-
-
-@router.post("/demo-login", response_model=LoginResponse)
-async def demo_login(payload: DemoLoginRequest) -> LoginResponse:
-    """Issue a session token for a seeded demo role when DEMO_LOGIN_ENABLED=true."""
-    if not get_settings().demo_login_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Demo login is disabled",
-        )
-
-    db = db_manager.get_database()
-
-    if payload.role == "guest":
-        res_doc = await db["reservations"].find_one(
-            {"guest_email": "guest@tamam.hotel", "status": {"$in": list(ACTIVE_STAY_STATUSES)}}
-        )
-        if res_doc is None:
-            res_doc = await db["reservations"].find_one({"status": "in_house"})
-        if res_doc is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Seeded demo reservation not found",
-            )
-        reservation_id = str(res_doc["_id"])
-        stay_nonce = str(res_doc.get("stay_nonce") or reservation_id)
-        stay_expires_at = compute_stay_expiry(res_doc["check_out"])
-        token = create_stay_access_token(reservation_id, stay_nonce, stay_expires_at)
-        await record_audit_event(
-            db,
-            actor_id=reservation_id,
-            actor_role="guest",
-            actor_type="user",
-            action="stay.login",
-            task_id=reservation_id,
-            status_before=res_doc.get("status"),
-            status_after=res_doc.get("status", "in_house"),
-            note=f"Demo stay login · Room {res_doc.get('room_number', '—')} · Code {_mask_booking_code(res_doc.get('booking_code'))}",
-        )
-        return LoginResponse(
-            access_token=token,
-            name=res_doc["guest_name"],
-            role="guest",
-        )
-
-    email = DEMO_EMAILS[payload.role]
-    user_doc = await db["users"].find_one({"email": email})
-    if user_doc is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Seeded demo account not found",
-        )
-
-    token = create_access_token(user_id=str(user_doc["_id"]), role=user_doc["role"])
-    return LoginResponse(
-        access_token=token,
-        name=user_doc["name"],
-        role=user_doc["role"],
-    )

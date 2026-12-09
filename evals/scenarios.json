@@ -422,5 +422,65 @@
     "setup": {},
     "steps": [{ "type": "role_probe", "role": "guest", "method": "GET", "endpoint": "/manager/audit" }],
     "expect": { "http_status": 403 }
+  },
+  {
+    "id": "setup_faq_found",
+    "category": "hotel_setup_awareness",
+    "language": "en",
+    "setup": {
+      "reply_language": "en",
+      "hotel_info_entries": [
+        { "title": "Breakfast Hours", "text": "Breakfast is served daily from 06:30 to 10:30.", "language": "en" }
+      ]
+    },
+    "steps": [{ "type": "guest_chat", "message": "What time is breakfast served?" }],
+    "expect": { "tools_called": ["get_hotel_info"], "reply_contains_any": ["06:30", "10:30"], "tasks": { "count": 0 }, "pii_masked": true }
+  },
+  {
+    "id": "setup_faq_missing",
+    "category": "hotel_setup_awareness",
+    "language": "en",
+    "setup": { "reply_language": "en", "hotel_info_entries": [] },
+    "steps": [{ "type": "guest_chat", "message": "What time does the helipad shuttle depart?" }],
+    "expect": { "tools_called": ["get_hotel_info"], "tasks": { "count": 1, "departments": ["front_desk"] }, "pii_masked": true }
+  },
+  {
+    "id": "setup_item_runs_out",
+    "category": "hotel_setup_awareness",
+    "language": "en",
+    "setup": {
+      "reply_language": "en",
+      "department": "housekeeping",
+      "sim_behavior": "normal",
+      "sla_scale": 0.01,
+      "inventory_override": { "item": "Bath Towels", "stock": 2, "low_threshold": 1 }
+    },
+    "steps": [
+      { "type": "guest_chat", "message": "Please send 2 bath towels to my room." },
+      { "type": "recovery_ticks", "ticks": 3 }
+    ],
+    "expect": { "tools_called": ["check_stock"], "tasks": { "count": 1, "departments": ["housekeeping"] }, "pii_masked": true }
+  },
+  {
+    "id": "setup_slot_blocked",
+    "category": "hotel_setup_awareness",
+    "language": "en",
+    "setup": {
+      "reply_language": "en",
+      "blocked_slot": { "restaurant_slug": "al-dana", "time": "20:00" }
+    },
+    "steps": [{ "type": "guest_chat", "message": "Can I get a table for 2 at Al Dana tonight at 20:00?" }],
+    "expect": { "tools_called": ["check_restaurant_availability"], "pii_masked": true }
+  },
+  {
+    "id": "setup_single_restaurant",
+    "category": "hotel_setup_awareness",
+    "language": "en",
+    "setup": {
+      "reply_language": "en",
+      "only_one_restaurant": { "name": "Cedar Bistro", "cuisine": "Mediterranean" }
+    },
+    "steps": [{ "type": "guest_chat", "message": "Book a table for 2 at any restaurant tonight at 20:00." }],
+    "expect": { "tools_called": ["check_restaurant_availability"], "reply_contains_any": ["Cedar Bistro"], "pii_masked": true }
   }
 ]

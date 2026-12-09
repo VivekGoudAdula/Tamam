@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,6 +12,17 @@ import jwt
 from app.config import get_settings
 
 JWT_ALGORITHM = "HS256"
+
+
+def hash_invite_token(token: str) -> str:
+    """Return SHA-256 hex digest of a single-use invite/reset token."""
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
+def generate_invite_token() -> tuple[str, str]:
+    """Generate a random 32+ byte URL-safe token and its SHA-256 hash."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hash_invite_token(raw)
 
 
 def hash_password(password: str) -> str:
@@ -24,7 +36,13 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(plain_password.encode("utf-8"), password_hash.encode("utf-8"))
 
 
-def create_access_token(user_id: str, role: str) -> str:
+def create_access_token(
+    user_id: str,
+    role: str,
+    *,
+    hotel_id: str | None = None,
+    support_view: bool = False,
+) -> str:
     """Create a signed JWT access token with an 8-hour expiration."""
     settings = get_settings()
     if not settings.jwt_secret:
@@ -34,6 +52,8 @@ def create_access_token(user_id: str, role: str) -> str:
     payload: dict[str, Any] = {
         "sub": user_id,
         "role": role,
+        "hotel_id": hotel_id,
+        "support_view": support_view,
         "iat": now,
         "exp": now + timedelta(hours=settings.jwt_expire_hours),
     }
@@ -44,8 +64,10 @@ def create_stay_access_token(
     reservation_id: str,
     stay_nonce: str,
     stay_expires_at: datetime,
+    *,
+    hotel_id: str,
 ) -> str:
-    """Create a signed JWT bound to a single reservation, expiring at check-out + 2h."""
+    """Create a signed JWT bound to a single reservation and hotel, expiring at check-out + 2h."""
     settings = get_settings()
     if not settings.jwt_secret:
         raise RuntimeError("JWT_SECRET is not configured.")
@@ -57,6 +79,7 @@ def create_stay_access_token(
         "sub": reservation_id,
         "stay_id": reservation_id,
         "stay_nonce": stay_nonce,
+        "hotel_id": hotel_id,
         "role": "guest",
         "iat": now,
         "exp": exp,

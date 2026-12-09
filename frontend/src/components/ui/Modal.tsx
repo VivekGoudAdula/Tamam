@@ -27,7 +27,7 @@ export function Modal({ open, onClose, title, subtitle, children }: ModalProps) 
       onClick={onClose}
     >
       <div
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-gold-500/30 bg-navy-900 p-6 text-ivory shadow-royal-lg transition duration-200"
+        className="animate-slide-in max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-gold-500/35 bg-navy-900 p-6 text-ivory shadow-[0_24px_60px_-12px_rgba(4,8,20,0.85),inset_0_1px_0_rgba(228,203,138,0.16)] transition duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -41,7 +41,7 @@ export function Modal({ open, onClose, title, subtitle, children }: ModalProps) 
             type="button"
             aria-label="Close modal"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-ivory"
+            className="rounded-full p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-ivory"
           >
             <X className="h-4 w-4" />
           </button>

@@ -5,11 +5,19 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.db import db_manager
-from app.dependencies import require_role
+from app.dependencies import ensure_not_support_view, get_user_tenant_db, require_role
 from app.notifications import notify_staff
-from app.schemas import Department, TaskActionNote, TaskAssign, TaskCreate, TaskStatus, UserOut
+from app.schemas import (
+    Department,
+    RoomLiveStatusRequest,
+    TaskActionNote,
+    TaskAssign,
+    TaskCreate,
+    TaskStatus,
+    UserOut,
+)
 from app.task_service import (
+    apply_task_completion_side_effects,
     compute_ack_due_at,
     compute_complete_due_at,
     create_task_record,
@@ -18,6 +26,7 @@ from app.task_service import (
     parse_object_id,
     record_audit_event,
     serialize_task,
+    set_room_status_audited,
     trigger_guest_confirmation,
 )
 from app.translation import translate_staff_note_to_en, translate_task_instruction
@@ -52,7 +61,8 @@ async def create_task(
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Create a manual task (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     return await create_task_record(
         db,
         title=payload.title,
@@ -76,7 +86,7 @@ async def list_tasks(
     department: Department | None = Query(None),
 ) -> list[dict[str, Any]]:
     """List tasks (managers see all with optional filters; staff see only their own)."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     query: dict[str, Any] = {}
 
     if current_user.role == "staff":
@@ -97,7 +107,7 @@ async def list_tasks(
 @router.get("/{task_id}")
 async def get_task(task_id: str, current_user: StaffOrManagerUser) -> dict[str, Any]:
     """Fetch a single task by ID (staff may only view tasks assigned to them)."""
-    db = db_manager.get_database()
+    db = get_user_tenant_db(current_user)
     oid = parse_object_id(task_id, "Task")
     doc = await db["tasks"].find_one({"_id": oid})
     if doc is None:
@@ -121,7 +131,8 @@ async def assign_task(
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Assign a task to a staff member (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     staff_oid = parse_object_id(payload.staff_id, "Staff")
 
@@ -192,7 +203,8 @@ async def acknowledge_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Acknowledge an assigned task (assigned staff or manager on behalf)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -257,7 +269,8 @@ async def complete_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Complete an acknowledged task (assigned staff or manager on behalf)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -314,6 +327,14 @@ async def complete_task(
         status_after="completed",
         note=audit_note,
     )
+    await apply_task_completion_side_effects(
+        db,
+        updated,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+    )
+    updated = await db["tasks"].find_one({"_id": task_oid})
     await notify_staff(
         db,
         staff_id_str,
@@ -335,7 +356,8 @@ async def cancel_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Cancel an active task (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -371,7 +393,8 @@ async def reopen_task(
     payload: TaskActionNote | None = None,
 ) -> dict[str, Any]:
     """Reopen a completed task back to assigned status (manager only)."""
-    db = db_manager.get_database()
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
     task_oid = parse_object_id(task_id, "Task")
     task_doc = await db["tasks"].find_one({"_id": task_oid})
     if task_doc is None:
@@ -397,3 +420,50 @@ async def reopen_task(
         note=user_note,
     )
     return serialize_task(updated)
+
+
+@router.patch("/rooms/{room_number}/status")
+async def update_room_live_status(
+    room_number: str,
+    payload: RoomLiveStatusRequest,
+    current_user: StaffOrManagerUser,
+) -> dict[str, Any]:
+    """Allow engineering (out_of_order/back) or manager (override) to update room status."""
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
+    if current_user.role == "staff":
+        staff_doc = await get_staff_for_user(db, current_user)
+        dept = staff_doc.get("department") if staff_doc else current_user.department
+        if dept != "engineering":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only engineering staff or managers can change room operational status",
+            )
+        if payload.status not in {"out_of_order", "clean", "available"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Engineering can only set room out_of_order or back to clean/available",
+            )
+        if payload.status == "out_of_order" and not (payload.reason and payload.reason.strip()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A reason is required when marking a room out_of_order",
+            )
+
+    updated = await set_room_status_audited(
+        db,
+        room_number=room_number,
+        new_status=payload.status,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        reason=payload.reason,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
+    return {
+        "id": str(updated["_id"]),
+        "number": updated["number"],
+        "status": updated["status"],
+        "out_of_order_reason": updated.get("out_of_order_reason"),
+    }

@@ -153,24 +153,55 @@ def redact_pii(text: str) -> str:
     return cleaned
 
 
-def format_emergency_reply(reply_language: str) -> str:
-    """Return fixed emergency response in the guest's reply_language."""
+def _format_emergency_numbers_phrase(
+    emergency_numbers: dict[str, str] | None, reply_language: str
+) -> str:
+    """Build localized emergency numbers phrase from hotel profile numbers."""
+    nums = emergency_numbers or {}
+    labels = {
+        "en": {"ambulance": "Ambulance", "police": "Police", "fire": "Fire", "security_desk": "Security Desk"},
+        "ar": {"ambulance": "الإسعاف", "police": "الشرطة", "fire": "الدفاع المدني", "security_desk": "مكتب الأمن"},
+        "hi": {"ambulance": "एम्बुलेंस", "police": "पुलिस", "fire": "फायर", "security_desk": "सिक्योरिटी डेस्क"},
+        "ru": {"ambulance": "скорая", "police": "полиция", "fire": "пожарная служба", "security_desk": "служба безопасности"},
+    }.get(reply_language, {"ambulance": "Ambulance", "police": "Police", "fire": "Fire", "security_desk": "Security Desk"})
+
+    parts = [
+        f"{nums[key].strip()} ({labels[key]})"
+        for key in ("ambulance", "police", "fire", "security_desk")
+        if isinstance(nums.get(key), str) and nums[key].strip()
+    ]
+    if parts:
+        return ", ".join(parts)
+    fallbacks = {
+        "en": "local emergency services or the hotel security desk",
+        "ar": "خدمات الطوارئ المحلية أو مكتب أمن الفندق",
+        "hi": "स्थानीय आपातकालीन सेवाओं या होटल सिक्योरिटी डेस्क",
+        "ru": "местные экстренные службы или службу безопасности отеля",
+    }
+    return fallbacks.get(reply_language, fallbacks["en"])
+
+
+def format_emergency_reply(
+    reply_language: str, emergency_numbers: dict[str, str] | None = None
+) -> str:
+    """Return fixed emergency response in the guest's reply_language using hotel emergency numbers."""
+    numbers_phrase = _format_emergency_numbers_phrase(emergency_numbers, reply_language)
     templates = {
         "en": (
             "Our security and duty management team have been alerted and staff are on the way. "
-            "For a life-threatening emergency, call 998 (Ambulance), 999 (Police), or 997 (Fire) immediately."
+            f"For a life-threatening emergency, call {numbers_phrase} immediately."
         ),
         "ar": (
             "تم تنبيه فريق الأمن والإدارة المناوبة والموظفون في طريقهم إليك الآن. "
-            "في حالات الطوارئ المهددة للحياة، اتصل فوراً على 998 (الإسعاف) أو 999 (الشرطة) أو 997 (الدفاع المدني)."
+            f"في حالات الطوارئ المهددة للحياة، اتصل فوراً على {numbers_phrase}."
         ),
         "hi": (
             "हमारी सुरक्षा और ड्यूटी टीम को अलर्ट कर दिया गया है और स्टाफ तुरंत आ रहा है। "
-            "जानलेवा आपात स्थिति में कृपया तुरंत 998 (एम्बुलेंस), 999 (पुलिस), या 997 (फायर) पर कॉल करें।"
+            f"जानलेवा आपात स्थिति में कृपया तुरंत {numbers_phrase} पर कॉल करें।"
         ),
         "ru": (
             "Служба безопасности и дежурный менеджер уже оповещены, персонал направляется к вам. "
-            "При угрозе жизни немедленно звоните 998 (скорая), 999 (полиция) или 997 (пожарная служба)."
+            f"При угрозе жизни немедленно звоните: {numbers_phrase}."
         ),
     }
     return templates.get(reply_language, templates["en"])

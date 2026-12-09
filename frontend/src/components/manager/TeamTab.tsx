@@ -5,6 +5,8 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  Search,
+  Send,
   UserCheck,
   UserPlus,
   UserX,
@@ -43,6 +45,10 @@ interface TeamMember {
   capacity: number;
   availability: AvailabilityStatus;
   weekly_shifts: Record<string, string[]>;
+  status?: "invited" | "active" | "deactivated" | "invite_expired";
+  invite_sent_at?: string | null;
+  email_status?: string | null;
+  email_error?: string | null;
   one_off_shifts: { date: string; shift: string }[];
   must_change_password: boolean;
   has_pending_invite: boolean;
@@ -84,8 +90,9 @@ export function TeamTab() {
   const [newDept, setNewDept] = useState<Department>("housekeeping");
   const [newRole, setNewRole] = useState<"staff" | "supervisor">("staff");
   const [newLangs, setNewLangs] = useState<string[]>(["en"]);
-  const [accessMode, setAccessMode] = useState<"temp_password" | "invite_link">("temp_password");
   const [creating, setCreating] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [highlightedStaffId, setHighlightedStaffId] = useState<string | null>(null);
   const [credentialBanner, setCredentialBanner] = useState<{
     title: string;
     value: string;
@@ -141,9 +148,11 @@ export function TeamTab() {
     setError(null);
     try {
       const res = await apiRequest<{
+        id: string;
         name: string;
-        temp_password?: string | null;
-        invite_path?: string | null;
+        masked_email: string;
+        invite_url: string;
+        email_status: string;
       }>("/manager/team", {
         method: "POST",
         body: JSON.stringify({
@@ -153,25 +162,22 @@ export function TeamTab() {
           department: newDept,
           languages: newLangs,
           role: newRole,
-          access_mode: accessMode,
         }),
       });
       setCreateOpen(false);
       setNewName("");
       setNewEmail("");
       setNewPhone("");
-      if (res.temp_password) {
-        setCredentialBanner({
-          title: `Temporary password for ${res.name} (forced change on first login)`,
-          value: res.temp_password,
-        });
-      } else if (res.invite_path) {
-        setCredentialBanner({
-          title: `Invite link for ${res.name}`,
-          value: `${window.location.origin}${res.invite_path}`,
-        });
+      setHighlightedStaffId(res.id);
+      if (res.email_status === "failed" || res.email_status === "not_configured") {
+        setError(`Email failed to send to ${res.masked_email}. Check SMTP settings.`);
+      } else {
+        setToast(`Invite sent to ${res.masked_email}.`);
       }
       await loadTeam();
+      window.setTimeout(() => {
+        document.getElementById(`staff-row-${res.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 150);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to create team member");
     } finally {
@@ -220,17 +226,39 @@ export function TeamTab() {
   async function handleResetPassword(member: TeamMember) {
     setError(null);
     try {
-      const res = await apiRequest<{ temp_password: string }>(
+      const res = await apiRequest<{
+        email_status: string;
+        masked_email: string;
+      }>(
         `/manager/team/${member.id}/reset-password`,
         { method: "POST" },
       );
-      setCredentialBanner({
-        title: `New temporary password for ${member.name}`,
-        value: res.temp_password,
-      });
+      if (res.email_status === "failed" || res.email_status === "not_configured") {
+        setError(`Password reset email failed for ${res.masked_email}. Check SMTP settings.`);
+      } else {
+        setToast(`Password reset email sent to ${res.masked_email}.`);
+      }
       await loadTeam();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to reset password");
+    }
+  }
+
+  async function handleResendInvite(member: TeamMember) {
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        email_status: string;
+        masked_email: string;
+      }>(`/manager/team/${member.id}/resend-invite`, { method: "POST" });
+      if (res.email_status === "failed" || res.email_status === "not_configured") {
+        setError(`Invite email failed for ${res.masked_email}. Check SMTP settings.`);
+      } else {
+        setToast(`Invite resent to ${res.masked_email}.`);
+      }
+      await loadTeam();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to resend invite");
     }
   }
 
@@ -423,6 +451,19 @@ export function TeamTab() {
 
       {/* Team Table */}
       <Card>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="relative w-full max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search name, email, department..."
+              className="w-full rounded-xl border border-line bg-paper py-2 pl-9 pr-3 text-xs text-ink placeholder:text-muted focus:border-gold-500 focus:outline-none"
+            />
+          </div>
+          <span className="text-[11px] text-muted">Sorted newest first</span>
+        </div>
         {loading ? (
           <div className="space-y-2">
             <Skeleton className="h-12 w-full" />
@@ -445,13 +486,34 @@ export function TeamTab() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {data.staff.map((m) => (
-                <tr key={m.id} className="hover:bg-ivory/60">
+              {data.staff
+                .filter((m) => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    m.name.toLowerCase().includes(q) ||
+                    m.email.toLowerCase().includes(q) ||
+                    m.department.toLowerCase().includes(q)
+                  );
+                })
+                .map((m) => {
+                  const rowStatus = m.status ?? (m.active ? "active" : "deactivated");
+                  return (
+                <tr
+                  key={m.id}
+                  id={`staff-row-${m.id}`}
+                  className={`transition hover:bg-ivory/60 ${
+                    highlightedStaffId === m.id ? "bg-gold-500/15" : ""
+                  }`}
+                >
                   <td className="px-3 py-2.5">
                     <div className="font-semibold text-navy-950">{m.name}</div>
                     <div className="text-[11px] text-muted">
                       {m.email}
                       {m.phone ? ` · ${m.phone}` : ""}
+                      {m.invite_sent_at && (rowStatus === "invited" || rowStatus === "invite_expired")
+                        ? ` · Sent ${new Date(m.invite_sent_at).toLocaleString()}`
+                        : ""}
                     </div>
                   </td>
                   <td className="px-3 py-2.5">
@@ -470,14 +532,36 @@ export function TeamTab() {
                     {m.active_tasks} / {m.capacity}
                   </td>
                   <td className="px-3 py-2.5">
-                    {m.active ? (
-                      <Badge tone="success">active</Badge>
-                    ) : (
-                      <Badge tone="danger">deactivated</Badge>
-                    )}
+                    <div className="flex flex-wrap gap-1">
+                      <Badge
+                        tone={
+                          rowStatus === "active"
+                            ? "success"
+                            : rowStatus === "invited"
+                              ? "gold"
+                              : "danger"
+                        }
+                      >
+                        {rowStatus.replace("_", " ")}
+                      </Badge>
+                      {m.email_status === "failed" && (
+                        <Badge tone="danger">email failed</Badge>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2.5">
-                    <div className="flex justify-end gap-1.5">
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {(rowStatus === "invited" || rowStatus === "invite_expired") && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void handleResendInvite(m)}
+                          className="border-line text-ink"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>Resend</span>
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"
@@ -517,7 +601,8 @@ export function TeamTab() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                  );
+                })}
             </tbody>
           </Table>
         )}
@@ -528,7 +613,7 @@ export function TeamTab() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Add team member"
-        subtitle="Create a staff account with an invite link or temporary password."
+        subtitle="Send an email invite so the staff member can set their own password."
       >
         <form onSubmit={(e) => void handleCreateStaff(e)} className="space-y-3.5">
           <Input
@@ -597,22 +682,12 @@ export function TeamTab() {
               ))}
             </div>
           </div>
-          <Select
-            label="Onboarding method"
-            tone="dark"
-            value={accessMode}
-            onChange={(e) => setAccessMode(e.target.value as "temp_password" | "invite_link")}
-          >
-            <option value="temp_password">Temporary password (forced change at login)</option>
-            <option value="invite_link">One-time invite link</option>
-          </Select>
-
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" disabled={creating}>
-              {creating ? "Creating..." : "Create staff"}
+              {creating ? "Sending invite..." : "Send invite"}
             </Button>
           </div>
         </form>

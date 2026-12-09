@@ -1,4 +1,4 @@
-export type Role = "guest" | "staff" | "manager";
+export type Role = "super_admin" | "guest" | "staff" | "manager";
 
 export interface User {
   id: string;
@@ -10,6 +10,9 @@ export interface User {
   booking_code?: string | null;
   stay_status?: string | null;
   must_change_password?: boolean;
+  hotel_id?: string | null;
+  hotel_name?: string | null;
+  support_view?: boolean;
 }
 
 export interface LoginResponse {
@@ -22,6 +25,8 @@ export interface LoginResponse {
 
 export function getHomePathForRole(role: Role): string {
   switch (role) {
+    case "super_admin":
+      return "/platform";
     case "guest":
       return "/guest";
     case "staff":

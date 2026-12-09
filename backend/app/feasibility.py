@@ -41,6 +41,31 @@ def _match_restaurant(
     return None
 
 
+def _slot_capacity(slot: dict[str, Any]) -> int:
+    return int(slot.get("seats_total", slot.get("capacity", 0)))
+
+
+def _slot_booked(slot: dict[str, Any]) -> int:
+    return int(slot.get("seats_booked", slot.get("booked", 0)))
+
+
+def _slot_is_future(slot: dict[str, Any], now: datetime) -> bool:
+    starts_at = slot.get("starts_at")
+    if isinstance(starts_at, datetime):
+        return starts_at.replace(tzinfo=UTC) >= now
+    date_s = str(slot.get("date") or "")
+    time_s = str(slot.get("time") or "")
+    try:
+        dt = datetime.fromisoformat(f"{date_s}T{time_s}:00").replace(tzinfo=UTC)
+        return dt >= now
+    except ValueError:
+        return True
+
+
+def _slot_is_open(slot: dict[str, Any]) -> bool:
+    return not bool(slot.get("blocked", False))
+
+
 async def check_restaurant_availability(
     db: AsyncDatabase,
     *,
@@ -82,20 +107,24 @@ async def check_restaurant_availability(
         if not matching_slots:
             req_reason = "closed"
         else:
-            future_slots = [s for s in matching_slots if s["starts_at"].replace(tzinfo=UTC) >= now]
+            future_slots = [s for s in matching_slots if _slot_is_future(s, now)]
             if not future_slots:
                 req_reason = "in_the_past"
             else:
-                open_match = next(
-                    (s for s in future_slots if (s["capacity"] - s["booked"]) >= safe_party),
-                    None,
-                )
-                if open_match:
-                    req_available = True
-                    req_reason = "ok"
-                    req_outlet_name = open_match["restaurant_name"]
+                unblocked = [s for s in future_slots if _slot_is_open(s)]
+                if not unblocked:
+                    req_reason = "blocked"
                 else:
-                    req_reason = "full"
+                    open_match = next(
+                        (s for s in unblocked if (_slot_capacity(s) - _slot_booked(s)) >= safe_party),
+                        None,
+                    )
+                    if open_match:
+                        req_available = True
+                        req_reason = "ok"
+                        req_outlet_name = open_match["restaurant_name"]
+                    else:
+                        req_reason = "full"
     elif target_outlet is None:
         req_reason = "closed"
     else:
@@ -107,13 +136,16 @@ async def check_restaurant_availability(
             ),
             None,
         )
-        if safe_party > target_outlet["capacity"]:
+        max_party = int(target_outlet.get("max_party_size", target_outlet.get("capacity", 20)))
+        if safe_party > max_party:
             req_reason = "capacity_exceeded"
         elif exact is None:
             req_reason = "closed"
-        elif exact["starts_at"].replace(tzinfo=UTC) < now:
+        elif not _slot_is_open(exact):
+            req_reason = "blocked"
+        elif not _slot_is_future(exact, now):
             req_reason = "in_the_past"
-        elif (exact["capacity"] - exact["booked"]) < safe_party:
+        elif (_slot_capacity(exact) - _slot_booked(exact)) < safe_party:
             req_reason = "full"
         else:
             req_available = True
@@ -123,8 +155,9 @@ async def check_restaurant_availability(
     eligible = [
         s
         for s in date_slots
-        if s["starts_at"].replace(tzinfo=UTC) >= now
-        and (s["capacity"] - s["booked"]) >= safe_party
+        if _slot_is_open(s)
+        and _slot_is_future(s, now)
+        and (_slot_capacity(s) - _slot_booked(s)) >= safe_party
         and _to_minutes(s["time"]) is not None
     ]
 
@@ -149,7 +182,7 @@ async def check_restaurant_availability(
         {
             "restaurant": s["restaurant_name"],
             "time": s["time"],
-            "seats_left": s["capacity"] - s["booked"],
+            "seats_left": _slot_capacity(s) - _slot_booked(s),
         }
         for s in ordered_alts[:3]
     ]
@@ -191,12 +224,13 @@ async def check_stock(
         return {
             "item": item,
             "status": "out",
+            "configured": False,
             "available": 0,
             "substitutes": [],
         }
 
     available = int(matched["stock"])
-    min_threshold = int(matched.get("min_threshold", 0))
+    min_threshold = int(matched.get("low_threshold", matched.get("min_threshold", 0)))
     if available <= 0:
         stock_status = "out"
     elif available < safe_qty or available <= min_threshold:
@@ -207,6 +241,7 @@ async def check_stock(
     return {
         "item": matched["name"],
         "status": stock_status,
+        "configured": True,
         "available": available,
         "substitutes": matched.get("substitutes", []),
     }
@@ -244,5 +279,32 @@ async def check_room_status(
     return {
         "room": room_num,
         "status": room_status,
+        "out_of_order_reason": room_doc.get("out_of_order_reason") if room_doc else None,
         "open_housekeeping_or_engineering_tasks": open_tasks,
     }
+
+
+async def get_hotel_info(db: AsyncDatabase, *, topic: str) -> dict[str, Any]:
+    """Read-only search over the hotel's info base (FAQs & policies)."""
+    q = topic.strip().lower()
+    if not q:
+        return {"found": False, "entries": []}
+    docs = [doc async for doc in db["hotel_info"].find({})]
+    words = [w for w in re.findall(r"[a-z0-9\u0600-\u06ff]+", q) if len(w) >= 2]
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for doc in docs:
+        haystack = f"{doc.get('title', '')} {doc.get('text', '')}".lower()
+        score = 3 if q in haystack else 0
+        score += sum(1 for w in words if w in haystack)
+        if score > 0:
+            scored.append((score, doc))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    entries = [
+        {
+            "title": d.get("title", ""),
+            "text": d.get("text", ""),
+            "language": d.get("language", "en"),
+        }
+        for _, d in scored[:5]
+    ]
+    return {"found": len(entries) > 0, "entries": entries}

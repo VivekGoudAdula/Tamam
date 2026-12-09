@@ -25,9 +25,11 @@ def current_shift_name(now: datetime) -> str:
     return "night"
 
 
-async def get_department_capacities(db: AsyncDatabase) -> dict[str, int]:
+async def get_department_capacities(db: Any) -> dict[str, int]:
     """Return per-department active task capacity per person (default 2)."""
-    doc = await db["settings"].find_one({"_id": "department_capacities"})
+    doc = await db["settings"].find_one({"key": "department_capacities"})
+    if doc is None:
+        doc = await db["settings"].find_one({"_id": "department_capacities"})
     raw = doc.get("capacities", {}) if doc else {}
     return {
         dept: max(1, int(raw.get(dept, DEFAULT_CAPACITY)))

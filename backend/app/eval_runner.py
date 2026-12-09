@@ -22,6 +22,7 @@ from app.safety import redact_pii
 from app.sandbox import reset_sandbox_data
 from app.security import create_access_token, hash_password
 from app.task_service import confirm_guest_task, parse_object_id, report_guest_issue, serialize_task
+from app.tenant import TenantDatabase, current_hotel_id
 
 
 def _find_scenarios_path() -> Path:
@@ -135,6 +136,49 @@ async def _run_single_scenario(
             {"department": setup["department"]},
             {"$set": {"sim_behavior": setup["sim_behavior"]}},
         )
+
+    if "hotel_info_entries" in setup:
+        await db["hotel_info"].delete_many({})
+        if setup["hotel_info_entries"]:
+            await db["hotel_info"].insert_many(list(setup["hotel_info_entries"]))
+
+    if isinstance(setup.get("inventory_override"), dict):
+        ov = setup["inventory_override"]
+        await db["inventory"].update_one(
+            {"name": {"$regex": str(ov["item"]), "$options": "i"}},
+            {"$set": {"stock": int(ov["stock"]), "min_threshold": int(ov.get("low_threshold", 0)), "low_threshold": int(ov.get("low_threshold", 0)), "low_stock_alerted": False}},
+        )
+
+    if isinstance(setup.get("blocked_slot"), dict):
+        bs = setup["blocked_slot"]
+        await db["slots"].update_many(
+            {"restaurant_slug": bs["restaurant_slug"], "time": bs["time"]},
+            {"$set": {"blocked": True}},
+        )
+
+    if isinstance(setup.get("only_one_restaurant"), dict):
+        one = setup["only_one_restaurant"]
+        slug = one["name"].lower().replace(" ", "-")
+        await db["restaurants"].delete_many({})
+        await db["slots"].delete_many({})
+        today_s = datetime.now(UTC).date().isoformat()
+        await db["restaurants"].insert_one({
+            "name": one["name"],
+            "slug": slug,
+            "cuisine": one.get("cuisine", "International"),
+            "slot_length": 60,
+            "seats_per_slot": 20,
+            "max_party_size": 8,
+        })
+        await db["slots"].insert_one({
+            "restaurant_slug": slug,
+            "restaurant_name": one["name"],
+            "date": today_s,
+            "time": "20:00",
+            "seats_total": 20,
+            "seats_booked": 0,
+            "blocked": False,
+        })
 
     reply_language = str(setup.get("reply_language") or scenario.get("language") or "en")
     await db["users"].update_one(
@@ -369,12 +413,13 @@ def _compute_aggregates(results: list[dict[str, Any]], repeats: int) -> dict[str
 
 
 async def execute_eval_run(
-    db: AsyncDatabase,
+    db: TenantDatabase,
     run_id: str,
     categories: list[str] | None,
     repeats: int,
 ) -> None:
     """Background task executing all selected scenarios and saving incremental results."""
+    token = current_hotel_id.set(db.hotel_id)
     oid = parse_object_id(run_id, "EvalRun")
     results: list[dict[str, Any]] = []
     error_msg: str | None = None
@@ -437,13 +482,15 @@ async def execute_eval_run(
         try:
             await reset_sandbox_data(db)
             await db["settings"].update_one(
-                {"_id": "app_settings"},
-                {"$set": {"sla_scale": 1.0}},
+                {"key": "app_settings"},
+                {"$set": {"key": "app_settings", "sla_scale": 1.0}},
                 upsert=True,
             )
             await db["staff"].update_many({}, {"$set": {"sim_behavior": "off"}})
         except Exception:
             pass
+        finally:
+            current_hotel_id.reset(token)
 
         aggregates = _compute_aggregates(results, repeats)
         await db["eval_runs"].update_one(
