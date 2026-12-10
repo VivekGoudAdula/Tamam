@@ -6,7 +6,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from app.booking_service import (
     cancel_public_booking,
-    confirm_public_booking,
     create_booking_hold,
     get_public_booking_by_token,
     search_availability,
@@ -155,13 +154,6 @@ async def read_public_booking(token: str) -> dict[str, Any]:
     """Fetch a held/confirmed/cancelled/expired booking by its secret token."""
     raw_db = db_manager.get_database()
     return await get_public_booking_by_token(raw_db, token)
-
-
-@router.post("/bookings/{token}/confirm")
-async def confirm_booking_by_token(token: str) -> dict[str, Any]:
-    """Confirm a held booking (pay at hotel) and convert to an upcoming reservation."""
-    raw_db = db_manager.get_database()
-    return await confirm_public_booking(raw_db, token)
 
 
 @router.post("/bookings/{token}/pay")

@@ -1,6 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Badge, Button, Card, Input, Toast } from "../ui";
+import { Button, Card, Input, Toast } from "../ui";
 import { ApiError, apiRequest } from "../../lib/api";
 
 interface TaxLine {
@@ -11,7 +11,6 @@ interface TaxLine {
 interface BookingSettings {
   hold_minutes: number;
   free_cancellation_hours: number;
-  pay_at_hotel_enabled: boolean;
   tax_lines: TaxLine[];
   per_night_fee_name: string;
   per_night_fee_amount: number;
@@ -23,13 +22,12 @@ interface BookingSettings {
 }
 
 /**
- * Manager Booking Settings tab: hold duration, cancellation window, pay-at-hotel, taxes/fees, and stay limits.
+ * Manager Booking Settings tab: hold duration, cancellation window, taxes/fees, and stay limits.
  */
 export function BookingSettingsTab() {
   const [form, setForm] = useState<BookingSettings>({
     hold_minutes: 15,
     free_cancellation_hours: 48,
-    pay_at_hotel_enabled: true,
     tax_lines: [],
     per_night_fee_name: "",
     per_night_fee_amount: 0,
@@ -86,7 +84,7 @@ export function BookingSettingsTab() {
       <div>
         <h1 className="font-display text-3xl font-semibold text-navy-950">Booking Settings</h1>
         <p className="mt-1 text-sm text-muted">
-          Configure hold duration, cancellation policy, pay-at-hotel, taxes, fees, and stay limits.
+          Configure hold duration, cancellation policy, taxes, fees, and stay limits.
         </p>
       </div>
 
@@ -101,28 +99,6 @@ export function BookingSettingsTab() {
       ) : (
         <form onSubmit={(e) => void handleSave(e)} className="space-y-6">
           <Card className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-sand/50 px-4 py-3">
-              <div>
-                <div className="text-sm font-semibold text-navy-950">Pay-at-hotel confirmation</div>
-                <div className="text-xs text-muted">
-                  Allow guests to confirm 15-minute holds with payment due at arrival.
-                </div>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold">
-                <input
-                  type="checkbox"
-                  checked={form.pay_at_hotel_enabled}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, pay_at_hotel_enabled: e.target.checked }))
-                  }
-                  className="h-4 w-4 accent-gold-500"
-                />
-                <Badge tone={form.pay_at_hotel_enabled ? "success" : "neutral"}>
-                  {form.pay_at_hotel_enabled ? "Enabled" : "Disabled"}
-                </Badge>
-              </label>
-            </div>
-
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <Input
                 label="Hold duration (minutes)"

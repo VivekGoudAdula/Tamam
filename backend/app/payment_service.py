@@ -16,7 +16,6 @@ from app.task_service import parse_object_id, record_audit_event
 from app.tenant import TenantDatabase, tenant_db
 
 CASHFREE_ACCEPTED_CURRENCIES = frozenset({"INR"})
-CASHFREE_TEST_DATA_URL = "https://www.cashfree.com/docs/payments/online/resources/sandbox-environment"
 
 
 def _utc_iso(value: Any) -> str | None:
@@ -49,33 +48,24 @@ def _build_adapter(*, hotel_live_enabled: bool = False) -> PaymentAdapter:
 async def get_payment_settings(tdb: TenantDatabase) -> dict[str, Any]:
     """Return per-hotel payment settings (live mode stays locked)."""
     doc = await tdb["settings"].find_one({"key": "payment_settings"}) or {}
-    booking_doc = await tdb["settings"].find_one({"key": "booking_settings"}) or {}
-    pay_at_hotel = (
-        bool(doc["pay_at_hotel_enabled"])
-        if "pay_at_hotel_enabled" in doc
-        else bool(booking_doc.get("pay_at_hotel_enabled", True))
-    )
     return {
         "pay_now_enabled": bool(doc.get("pay_now_enabled", True)),
-        "pay_at_hotel_enabled": pay_at_hotel,
         "charge_rule": str(doc.get("charge_rule") or "full"),
         "charge_percent": float(doc.get("charge_percent") or 100.0),
         "demo_exchange_rate": float(doc.get("demo_exchange_rate") or 23.0),
         "live_payments_enabled": False,
-        "mode": "TEST",
-        "test_data_url": CASHFREE_TEST_DATA_URL,
+        "environment": "sandbox",
     }
 
 
 async def update_payment_settings(
     tdb: TenantDatabase, payload: dict[str, Any], *, actor_id: str
 ) -> dict[str, Any]:
-    """Save per-hotel payment settings and keep pay_at_hotel_enabled in sync."""
+    """Save per-hotel payment settings."""
     now = datetime.now(UTC)
     update_doc = {
         "key": "payment_settings",
         "pay_now_enabled": bool(payload["pay_now_enabled"]),
-        "pay_at_hotel_enabled": bool(payload["pay_at_hotel_enabled"]),
         "charge_rule": str(payload["charge_rule"]),
         "charge_percent": float(payload["charge_percent"]),
         "demo_exchange_rate": float(payload["demo_exchange_rate"]),
@@ -84,11 +74,6 @@ async def update_payment_settings(
     }
     await tdb["settings"].update_one(
         {"key": "payment_settings"}, {"$set": update_doc}, upsert=True
-    )
-    await tdb["settings"].update_one(
-        {"key": "booking_settings"},
-        {"$set": {"key": "booking_settings", "pay_at_hotel_enabled": update_doc["pay_at_hotel_enabled"], "updated_at": now}},
-        upsert=True,
     )
     await record_audit_event(
         tdb,
@@ -99,7 +84,6 @@ async def update_payment_settings(
         task_id=tdb.hotel_id,
         note=(
             f"pay_now={update_doc['pay_now_enabled']}, "
-            f"pay_at_hotel={update_doc['pay_at_hotel_enabled']}, "
             f"rule={update_doc['charge_rule']}"
         ),
     )
@@ -333,11 +317,6 @@ async def create_booking_payment_link(raw_db: AsyncDatabase, raw_token: str) -> 
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot start payment in status '{booking_doc['status']}'.",
-        )
-    if booking_doc.get("payment_method") == "pay_at_hotel":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This booking is set to pay at hotel.",
         )
 
     pay_settings = await get_payment_settings(tdb)

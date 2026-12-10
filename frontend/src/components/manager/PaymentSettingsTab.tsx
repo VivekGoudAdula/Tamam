@@ -5,16 +5,15 @@ import { ApiError, apiRequest } from "../../lib/api";
 
 interface PaymentSettings {
   pay_now_enabled: boolean;
-  pay_at_hotel_enabled: boolean;
   charge_rule: "full" | "first_night" | "percentage";
   charge_percent: number;
   demo_exchange_rate: number;
   live_payments_enabled: boolean;
-  mode: string;
+  environment: string;
 }
 
 /**
- * Manager Payment Settings tab: Pay now / Pay at hotel toggles, charge rule, demo FX rate, and TEST mode lock.
+ * Manager Payment Settings tab: Pay now toggle, charge rule, demo FX rate, and sandbox environment status.
  */
 export function PaymentSettingsTab() {
   const [settings, setSettings] = useState<PaymentSettings | null>(null);
@@ -48,7 +47,6 @@ export function PaymentSettingsTab() {
         method: "PUT",
         body: JSON.stringify({
           pay_now_enabled: settings.pay_now_enabled,
-          pay_at_hotel_enabled: settings.pay_at_hotel_enabled,
           charge_rule: settings.charge_rule,
           charge_percent: settings.charge_percent,
           demo_exchange_rate: settings.demo_exchange_rate,
@@ -80,11 +78,11 @@ export function PaymentSettingsTab() {
         <div>
           <h1 className="font-display text-3xl font-semibold text-navy-950">Payment Settings</h1>
           <p className="mt-1 text-sm text-muted">
-            Configure online Cashfree Payment Links, pay-at-hotel, charge rules, and demo INR rate.
+            Configure online Cashfree Payment Links, charge rules, and demo INR rate.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge tone="warning">MODE: {settings.mode}</Badge>
+          <Badge tone="warning">Environment: {settings.environment}</Badge>
           <span className="inline-flex items-center gap-1 rounded-full border border-gold-500/30 bg-sand/50 px-3 py-1 text-xs text-muted">
             <Lock className="h-3 w-3 text-gold-500" />
             Live payments locked
@@ -97,7 +95,7 @@ export function PaymentSettingsTab() {
       )}
 
       <Card className="space-y-5 p-6">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-1">
           <label className="flex cursor-pointer items-center justify-between rounded-xl border border-gold-500/20 bg-sand/50 p-4">
             <div>
               <div className="text-sm font-semibold text-navy-950">Pay now (Cashfree)</div>
@@ -107,21 +105,6 @@ export function PaymentSettingsTab() {
               type="checkbox"
               checked={settings.pay_now_enabled}
               onChange={(e) => setSettings({ ...settings, pay_now_enabled: e.target.checked })}
-              className="h-4 w-4 accent-gold-500"
-            />
-          </label>
-
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-gold-500/20 bg-sand/50 p-4">
-            <div>
-              <div className="text-sm font-semibold text-navy-950">Pay at hotel</div>
-              <div className="text-xs text-muted">Allow confirming held rooms without online payment</div>
-            </div>
-            <input
-              type="checkbox"
-              checked={settings.pay_at_hotel_enabled}
-              onChange={(e) =>
-                setSettings({ ...settings, pay_at_hotel_enabled: e.target.checked })
-              }
               className="h-4 w-4 accent-gold-500"
             />
           </label>

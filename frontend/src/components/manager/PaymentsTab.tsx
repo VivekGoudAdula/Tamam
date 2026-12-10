@@ -105,7 +105,7 @@ export function PaymentsTab() {
         <div>
           <h1 className="font-display text-3xl font-semibold text-navy-950">Payments</h1>
           <p className="mt-1 text-sm text-muted">
-            Cashfree Payment Links in TEST mode, masked provider references, and refunds.
+            Cashfree Payment Links, masked provider references, and refunds.
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => void load()}>

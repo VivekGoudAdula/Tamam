@@ -1,7 +1,7 @@
-import { AlertTriangle, CheckCircle2, Clock, CreditCard, ExternalLink, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { Badge, Button, Card, Modal, Skeleton } from "../components/ui";
+import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
 
 interface PublicBookingPayload {
@@ -31,7 +31,6 @@ interface PublicBookingPayload {
       total?: number;
     };
     policy_snapshot: {
-      pay_at_hotel_enabled?: boolean;
       policy_text?: string;
     };
     hold_expires_at: string | null;
@@ -63,11 +62,8 @@ interface PublicBookingPayload {
   } | null;
   payment_settings?: {
     pay_now_enabled: boolean;
-    pay_at_hotel_enabled: boolean;
     charge_rule: string;
     demo_exchange_rate: number;
-    mode: string;
-    test_data_url: string;
   };
   charge_preview?: {
     amount: number;
@@ -87,7 +83,7 @@ function formatCountdown(ms: number): string {
 }
 
 /**
- * Public booking status, 15-minute hold countdown, pay-at-hotel confirmation, and cancellation page (/bookings/:token).
+ * Public booking status, 15-minute hold countdown, online payment, and cancellation page (/bookings/:token).
  */
 export function PublicBookingPage() {
   const { token = "" } = useParams<{ token: string }>();
@@ -186,27 +182,6 @@ export function PublicBookingPage() {
     }
   }
 
-  async function handleConfirm() {
-    setActing(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `${API_URL}/public/bookings/${encodeURIComponent(token)}/confirm`,
-        { method: "POST" },
-      );
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail || "Unable to confirm booking");
-      }
-      setData((await res.json()) as PublicBookingPayload);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Confirmation failed");
-      await load();
-    } finally {
-      setActing(false);
-    }
-  }
-
   async function handleCancel() {
     setActing(true);
     setError(null);
@@ -263,24 +238,6 @@ export function PublicBookingPage() {
   return (
     <main className="min-h-screen bg-navy-950 px-4 py-10 text-ivory sm:px-6">
       <div className="mx-auto max-w-2xl space-y-6">
-        {paySettings?.mode === "TEST" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold-500/40 bg-gold-500/10 px-4 py-2.5 text-xs text-gold-200">
-            <span>
-              <strong>TEST MODE:</strong> Online payments use Cashfree Sandbox (no real money is charged).
-            </span>
-            {paySettings.test_data_url && (
-              <a
-                href={paySettings.test_data_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-semibold text-gold-300 underline hover:text-gold-200"
-              >
-                <span>Cashfree test data</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-widest text-gold-300">
@@ -334,9 +291,9 @@ export function PublicBookingPage() {
 
             {chargePreview?.converted_to_inr && (
               <div className="mt-3 rounded-lg border border-gold-500/25 bg-navy-950/60 px-3 py-2 text-xs text-gold-200">
-                Test mode: charged in INR ({chargePreview.currency}{" "}
-                {chargePreview.amount.toLocaleString()} at demo rate 1 {chargePreview.display_currency}{" "}
-                = {chargePreview.demo_exchange_rate} INR)
+                Charged in {chargePreview.currency} ({chargePreview.currency}{" "}
+                {chargePreview.amount.toLocaleString()}) at {chargePreview.demo_exchange_rate} per{" "}
+                {chargePreview.display_currency}
               </div>
             )}
 
@@ -352,20 +309,11 @@ export function PublicBookingPage() {
                   <CreditCard className="h-4 w-4" />
                   <span>
                     {paying
-                      ? "Opening Cashfree..."
+                      ? "Opening checkout..."
                       : payment?.status === "failed"
                         ? "Try again"
                         : "Pay now"}
                   </span>
-                </Button>
-              )}
-              {(paySettings?.pay_at_hotel_enabled ?? booking.policy_snapshot.pay_at_hotel_enabled !== false) && (
-                <Button
-                  variant={paySettings?.pay_now_enabled !== false ? "secondary" : "primary"}
-                  disabled={acting || paying}
-                  onClick={() => void handleConfirm()}
-                >
-                  {acting ? "Confirming..." : "Pay at hotel"}
                 </Button>
               )}
               <Button variant="secondary" disabled={acting || paying} onClick={() => void handleCancel()}>
@@ -402,7 +350,7 @@ export function PublicBookingPage() {
                 <div className="text-base font-semibold text-ivory">
                   {booking.payment_status === "paid"
                     ? "Payment received, booking confirmed"
-                    : "Booking confirmed (Pay at hotel)"}
+                    : "Booking confirmed"}
                 </div>
                 <p className="text-xs text-slate-300">
                   Your reservation {booking.code} for Room {booking.room_number} is confirmed.
@@ -526,43 +474,44 @@ export function PublicBookingPage() {
         </Card>
       </div>
 
-      <Modal
-        open={Boolean(paymentModalUrl)}
-        onClose={() => {
-          setPaymentModalUrl(null);
-          void load();
-        }}
-        title="Complete Payment"
-        subtitle={`Booking ${booking.code} · Cashfree Sandbox (TEST MODE)`}
-        maxWidthClass="max-w-2xl"
-      >
-        {paymentModalUrl && (
-          <div className="space-y-3">
+      <footer className="mx-auto mt-10 max-w-2xl border-t border-gold-500/20 pt-5 text-center text-xs text-slate-400">
+        Demo hotel · synthetic data
+      </footer>
+
+      {paymentModalUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cashfree Payment Checkout"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => {
+            setPaymentModalUrl(null);
+            void load();
+          }}
+        >
+          <div
+            className="relative w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              aria-label="Close payment"
+              onClick={() => {
+                setPaymentModalUrl(null);
+                void load();
+              }}
+              className="absolute right-2.5 top-2.5 z-10 rounded-full bg-black/10 p-1.5 text-slate-700 hover:bg-black/20"
+            >
+              <X className="h-4 w-4" />
+            </button>
             <iframe
               src={paymentModalUrl}
               title="Cashfree Payment Checkout"
-              className="h-[540px] w-full rounded-xl border border-gold-500/25 bg-white"
+              className="h-[620px] w-full border-0 bg-white"
             />
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-              <span>Status updates automatically once Cashfree confirms payment.</span>
-              <div className="flex items-center gap-3">
-                <a
-                  href={paymentModalUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-gold-300 underline hover:text-gold-200"
-                >
-                  <span>Open in new tab</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-                <Button size="sm" variant="secondary" onClick={() => void load()}>
-                  Check status
-                </Button>
-              </div>
-            </div>
           </div>
-        )}
-      </Modal>
+        </div>
+      )}
     </main>
   );
 }

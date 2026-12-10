@@ -228,7 +228,7 @@ async def cancel_booking(
 
 @router.get("/payment-settings")
 async def read_payment_settings(current_user: ManagerUser) -> dict[str, Any]:
-    """Return per-hotel payment settings (TEST mode with live locked)."""
+    """Return per-hotel payment settings (Environment: sandbox with live locked)."""
     return await get_payment_settings(get_user_tenant_db(current_user))
 
 

@@ -32,6 +32,8 @@ interface BookingRow {
   hold_expires_at: string | null;
   cancel_reason: string | null;
   late_cancellation: boolean;
+  payment_method?: string | null;
+  payment_status?: string | null;
   created_at: string | null;
 }
 
@@ -132,7 +134,7 @@ export function BookingsTab() {
         <div>
           <h1 className="font-display text-3xl font-semibold text-navy-950">Bookings</h1>
           <p className="mt-1 text-sm text-muted">
-            Track 15-minute holds, pay-at-hotel confirmations, cancellations, and expired holds.
+            Track 15-minute holds, confirmed bookings, cancellations, and expired holds.
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => void load()}>
@@ -236,6 +238,9 @@ export function BookingsTab() {
                   <td className="px-3 py-2.5">
                     <div className="flex flex-wrap gap-1">
                       <Badge tone={STATUS_TONE[b.status]}>{b.status}</Badge>
+                      {b.payment_method === "pay_at_hotel" && (
+                        <Badge tone="neutral">Pay at hotel (legacy)</Badge>
+                      )}
                       {b.late_cancellation && <Badge tone="warning">Late cancel</Badge>}
                     </div>
                   </td>
@@ -320,7 +325,7 @@ export function BookingsTab() {
                 </div>
               )}
               <div className="flex justify-between border-t border-gold-500/20 pt-1 font-semibold text-ivory">
-                <span>Total (pay at hotel)</span>
+                <span>Total</span>
                 <span className="font-mono">
                   {detail.booking.price_snapshot.currency}{" "}
                   {Number(detail.booking.price_snapshot.total || 0).toLocaleString()}
