@@ -513,3 +513,20 @@ class ManagerBookingActionRequest(BaseModel):
     """Manager release-hold or cancel-booking payload with required reason."""
 
     reason: str = Field(min_length=2, max_length=500)
+
+
+class PaymentSettingsUpdateRequest(BaseModel):
+    """Manager payment configuration per hotel (live mode remains locked)."""
+
+    pay_now_enabled: bool = True
+    pay_at_hotel_enabled: bool = True
+    charge_rule: Literal["full", "first_night", "percentage"] = "full"
+    charge_percent: float = Field(default=100.0, ge=1.0, le=100.0)
+    demo_exchange_rate: float = Field(default=23.0, ge=1.0, le=1000.0)
+
+
+class ManagerRefundRequest(BaseModel):
+    """Manager refund payload with required reason and optional partial amount."""
+
+    reason: str = Field(min_length=2, max_length=500)
+    amount: float | None = Field(default=None, gt=0.0, le=10000000.0)

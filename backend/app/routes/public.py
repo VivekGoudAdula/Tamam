@@ -13,6 +13,7 @@ from app.booking_service import (
 )
 from app.concierge_agent import run_public_concierge
 from app.db import db_manager
+from app.payment_service import create_booking_payment_link, get_public_payment_status
 from app.public_service import (
     check_rate_limit,
     create_public_lead,
@@ -161,6 +162,25 @@ async def confirm_booking_by_token(token: str) -> dict[str, Any]:
     """Confirm a held booking (pay at hotel) and convert to an upcoming reservation."""
     raw_db = db_manager.get_database()
     return await confirm_public_booking(raw_db, token)
+
+
+@router.post("/bookings/{token}/pay")
+async def start_booking_payment(token: str, request: Request) -> dict[str, Any]:
+    """Create or return the single Cashfree Payment Link for an active held booking."""
+    ip = _client_ip(request)
+    check_rate_limit(f"pay:ip:{ip}", limit=15, window_seconds=60)
+    check_rate_limit(f"pay:tok:{token}", limit=10, window_seconds=60)
+    raw_db = db_manager.get_database()
+    return await create_booking_payment_link(raw_db, token)
+
+
+@router.get("/bookings/{token}/payment-status")
+async def poll_booking_payment_status(token: str, request: Request) -> dict[str, Any]:
+    """Poll server-verified payment & booking status (never trusts redirect params)."""
+    ip = _client_ip(request)
+    check_rate_limit(f"pay_status:ip:{ip}", limit=40, window_seconds=60)
+    raw_db = db_manager.get_database()
+    return await get_public_payment_status(raw_db, token)
 
 
 @router.post("/bookings/{token}/cancel")

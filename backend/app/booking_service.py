@@ -142,6 +142,8 @@ def _serialize_booking(doc: dict[str, Any], *, mask_contact: bool = False) -> di
         "cancel_reason": doc.get("cancel_reason"),
         "late_cancellation": bool(doc.get("late_cancellation", False)),
         "would_be_late_cancellation": is_late,
+        "payment_status": doc.get("payment_status"),
+        "payment_method": doc.get("payment_method"),
         "created_at": _utc_iso(doc.get("created_at")),
     }
 
@@ -585,9 +587,12 @@ async def _resolve_booking_by_token(
 
 
 async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
-    """Return booking summary + hotel info for /public/bookings/{token}."""
+    """Return booking summary, hotel info, and payment context for /public/bookings/{token}."""
+    from app.payment_service import get_booking_payment_context
+
     doc, tdb, hotel = await _resolve_booking_by_token(raw_db, raw_token)
     profile = await get_hotel_profile(tdb, hotel["id"])
+    pay_ctx = await get_booking_payment_context(tdb, doc)
     return {
         "booking": _serialize_booking(doc),
         "hotel": {
@@ -599,6 +604,7 @@ async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> 
             "check_in_time": profile.get("check_in_time", "15:00"),
             "check_out_time": profile.get("check_out_time", "12:00"),
         },
+        **pay_ctx,
     }
 
 
@@ -606,7 +612,17 @@ async def confirm_public_booking(raw_db: AsyncDatabase, raw_token: str) -> dict[
     """Idempotently confirm a held booking (pay at hotel) and create an upcoming reservation."""
     doc, tdb, hotel = await _resolve_booking_by_token(raw_db, raw_token)
     if doc["status"] == "confirmed":
+        if doc.get("payment_status") == "paid" or doc.get("payment_method") == "online":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This booking is already paid online.",
+            )
         return await get_public_booking_by_token(raw_db, raw_token)
+    if doc.get("payment_status") == "paid" or doc.get("payment_method") == "online":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking is already paid online.",
+        )
     if doc["status"] == "expired":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -643,6 +659,8 @@ async def confirm_public_booking(raw_db: AsyncDatabase, raw_token: str) -> dict[
         {
             "$set": {
                 "status": "confirmed",
+                "payment_method": "pay_at_hotel",
+                "payment_status": "pay_at_hotel",
                 "reservation_id": str(res_insert.inserted_id),
                 "confirmed_at": now,
                 "updated_at": now,
@@ -713,6 +731,12 @@ async def cancel_public_booking(
         task_id=str(doc["_id"]),
         note=f"Cancelled {doc['code']} (late={late}) for {mask_email(doc['guest_email'])}",
     )
+    if not late and doc.get("payment_status") == "paid":
+        from app.payment_service import refund_booking_payment_auto
+
+        await refund_booking_payment_auto(
+            tdb, doc, reason=reason.strip() or "Free-window cancellation by guest"
+        )
     return await get_public_booking_by_token(raw_db, raw_token)
 
 

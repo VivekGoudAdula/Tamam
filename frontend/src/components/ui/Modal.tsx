@@ -7,13 +7,21 @@ interface ModalProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  maxWidthClass?: string;
   children: ReactNode;
 }
 
 /**
  * Accessible dialog modal portaled to document.body so it stays centered in the viewport.
  */
-export function Modal({ open, onClose, title, subtitle, children }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  maxWidthClass = "max-w-md",
+  children,
+}: ModalProps) {
   if (!open) {
     return null;
   }
@@ -27,7 +35,7 @@ export function Modal({ open, onClose, title, subtitle, children }: ModalProps) 
       onClick={onClose}
     >
       <div
-        className="animate-slide-in max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-gold-500/35 bg-navy-900 p-6 text-ivory shadow-[0_24px_60px_-12px_rgba(4,8,20,0.85),inset_0_1px_0_rgba(228,203,138,0.16)] transition duration-200"
+        className={`animate-slide-in max-h-[90vh] w-full ${maxWidthClass} overflow-y-auto rounded-2xl border border-gold-500/35 bg-navy-900 p-6 text-ivory shadow-[0_24px_60px_-12px_rgba(4,8,20,0.85),inset_0_1px_0_rgba(228,203,138,0.16)] transition duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
