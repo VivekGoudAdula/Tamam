@@ -14,6 +14,12 @@ from app.booking_service import (
 )
 from app.db import db_manager
 from app.dependencies import ensure_not_support_view, get_user_tenant_db, require_role
+from app.payment_service import (
+    get_payment_settings,
+    list_manager_payments,
+    manager_refund_payment,
+    update_payment_settings,
+)
 from app.public_service import (
     delete_public_photo,
     download_manager_public_photo,
@@ -30,6 +36,8 @@ from app.schemas import (
     BookingSettingsUpdateRequest,
     ManagerBookingActionRequest,
     ManagerLeadUpdateRequest,
+    ManagerRefundRequest,
+    PaymentSettingsUpdateRequest,
     PhotoReorderRequest,
     PublicPageSettingsUpdateRequest,
     UserOut,
@@ -214,5 +222,43 @@ async def cancel_booking(
         get_user_tenant_db(current_user),
         booking_id,
         reason=payload.reason,
+        actor_id=current_user.id,
+    )
+
+
+@router.get("/payment-settings")
+async def read_payment_settings(current_user: ManagerUser) -> dict[str, Any]:
+    """Return per-hotel payment settings (Environment: sandbox with live locked)."""
+    return await get_payment_settings(get_user_tenant_db(current_user))
+
+
+@router.put("/payment-settings")
+async def save_payment_settings(
+    payload: PaymentSettingsUpdateRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Update per-hotel online payment settings."""
+    ensure_not_support_view(current_user)
+    return await update_payment_settings(
+        get_user_tenant_db(current_user), payload.model_dump(), actor_id=current_user.id
+    )
+
+
+@router.get("/payments")
+async def get_payments(current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List tenant-scoped payment records with masked provider references."""
+    return await list_manager_payments(get_user_tenant_db(current_user))
+
+
+@router.post("/payments/{payment_id}/refund")
+async def refund_payment(
+    payment_id: str, payload: ManagerRefundRequest, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Issue a full or partial refund for a paid booking with required reason."""
+    ensure_not_support_view(current_user)
+    return await manager_refund_payment(
+        get_user_tenant_db(current_user),
+        payment_id,
+        reason=payload.reason,
+        amount=payload.amount,
         actor_id=current_user.id,
     )

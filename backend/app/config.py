@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     mail_from: str = "no-reply@tamam.hotel"
     app_base_url: str = "http://localhost:5173"
+    cashfree_app_id: str = ""
+    cashfree_secret_key: str = ""
+    cashfree_env: str = "sandbox"
+    cashfree_api_version: str = "2025-01-01"
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_ENV_FILE,

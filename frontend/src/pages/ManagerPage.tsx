@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  CreditCard,
   FileSearch,
   Globe,
   Inbox,
@@ -32,6 +33,8 @@ import { ConciergeTab } from "../components/manager/ConciergeTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
+import { PaymentSettingsTab } from "../components/manager/PaymentSettingsTab";
+import { PaymentsTab } from "../components/manager/PaymentsTab";
 import { PublicPageTab } from "../components/manager/PublicPageTab";
 import { RoiCalculatorTab } from "../components/manager/RoiCalculatorTab";
 import { ScorecardTab } from "../components/manager/ScorecardTab";
@@ -51,6 +54,8 @@ type ManagerTab =
   | "public-page"
   | "bookings"
   | "booking-settings"
+  | "payments"
+  | "payment-settings"
   | "leads"
   | "concierge"
   | "approvals"
@@ -221,6 +226,8 @@ export function ManagerPage() {
         { key: "public-page" as const, label: "Public page", icon: Globe },
         { key: "bookings" as const, label: "Bookings", icon: CalendarCheck },
         { key: "booking-settings" as const, label: "Booking settings", icon: Sliders },
+        { key: "payments" as const, label: "Payments", icon: CreditCard },
+        { key: "payment-settings" as const, label: "Payment settings", icon: Sliders },
         { key: "leads" as const, label: "Leads inbox", icon: Inbox },
         { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
       ],
@@ -408,6 +415,8 @@ export function ManagerPage() {
               {activeTab === "public-page" && <PublicPageTab />}
               {activeTab === "bookings" && <BookingsTab />}
               {activeTab === "booking-settings" && <BookingSettingsTab />}
+              {activeTab === "payments" && <PaymentsTab />}
+              {activeTab === "payment-settings" && <PaymentSettingsTab />}
               {activeTab === "leads" && <LeadsInboxTab />}
               {activeTab === "concierge" && <ConciergeTab />}
               {activeTab === "scorecard" && <ScorecardTab />}

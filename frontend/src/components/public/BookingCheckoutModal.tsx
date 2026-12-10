@@ -135,7 +135,7 @@ export function BookingCheckoutModal({
             </div>
           )}
           <div className="flex justify-between border-t border-gold-500/20 pt-1.5 font-semibold text-ivory">
-            <span>Total (pay at hotel)</span>
+            <span>Total</span>
             <span className="font-mono text-gold-300">
               {room.currency} {room.total.toLocaleString()}
             </span>

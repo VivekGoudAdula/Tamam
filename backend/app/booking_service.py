@@ -1,4 +1,4 @@
-"""B2 Availability Engine, 15-minute holds, pay-at-hotel confirmation, and manager bookings service."""
+"""B2 Availability Engine, 15-minute holds, and manager bookings service."""
 
 import hashlib
 import secrets
@@ -46,13 +46,13 @@ def _date_to_utc_dt(d: date) -> datetime:
     return datetime(d.year, d.month, d.day, tzinfo=UTC)
 
 
-def _format_policy_text(free_hours: int, pay_at_hotel: bool) -> str:
-    pay_line = "Pay at the hotel upon arrival." if pay_at_hotel else "Direct payment rules apply."
+def _format_policy_text(free_hours: int) -> str:
     if free_hours <= 0:
-        return f"Non-refundable once confirmed. {pay_line}"
+        return "Non-refundable once confirmed. Online payment required to confirm."
     return (
         f"Free cancellation up to {free_hours} hours before check-in. "
-        f"Cancellations within {free_hours} hours are flagged as late cancellation. {pay_line}"
+        f"Cancellations within {free_hours} hours are flagged as late cancellation. "
+        "Online payment required to confirm."
     )
 
 
@@ -142,6 +142,8 @@ def _serialize_booking(doc: dict[str, Any], *, mask_contact: bool = False) -> di
         "cancel_reason": doc.get("cancel_reason"),
         "late_cancellation": bool(doc.get("late_cancellation", False)),
         "would_be_late_cancellation": is_late,
+        "payment_status": doc.get("payment_status"),
+        "payment_method": doc.get("payment_method"),
         "created_at": _utc_iso(doc.get("created_at")),
     }
 
@@ -157,7 +159,6 @@ async def get_booking_settings(db: TenantDatabase) -> dict[str, Any]:
         "free_cancellation_hours": int(doc["free_cancellation_hours"])
         if doc.get("free_cancellation_hours") is not None
         else 48,
-        "pay_at_hotel_enabled": bool(doc.get("pay_at_hotel_enabled", True)),
         "tax_lines": [
             {"name": str(t.get("name") or ""), "percent": float(t.get("percent") or 0.0)}
             for t in (doc.get("tax_lines") or [])
@@ -185,7 +186,6 @@ async def update_booking_settings(
         "key": "booking_settings",
         "hold_minutes": int(payload["hold_minutes"]),
         "free_cancellation_hours": int(payload["free_cancellation_hours"]),
-        "pay_at_hotel_enabled": bool(payload["pay_at_hotel_enabled"]),
         "tax_lines": [
             {"name": str(t["name"]).strip(), "percent": float(t["percent"])}
             for t in (payload.get("tax_lines") or [])
@@ -209,7 +209,7 @@ async def update_booking_settings(
         actor_type="user",
         action="booking_settings.updated",
         task_id=db.hotel_id,
-        note=f"hold={update_doc['hold_minutes']}m, pay_at_hotel={update_doc['pay_at_hotel_enabled']}",
+        note=f"hold={update_doc['hold_minutes']}m",
     )
     return await get_booking_settings(db)
 
@@ -400,11 +400,8 @@ async def search_availability(
         "adults": adults,
         "children": children,
         "currency": currency,
-        "pay_at_hotel_enabled": settings["pay_at_hotel_enabled"],
         "hold_minutes": settings["hold_minutes"],
-        "cancellation_policy_text": _format_policy_text(
-            settings["free_cancellation_hours"], settings["pay_at_hotel_enabled"]
-        ),
+        "cancellation_policy_text": _format_policy_text(settings["free_cancellation_hours"]),
         "room_types": items,
     }
 
@@ -493,8 +490,7 @@ async def create_booking_hold(
     policy_snapshot = {
         "free_cancellation_hours": free_hours,
         "free_cancellation_deadline": deadline_dt.isoformat(),
-        "pay_at_hotel_enabled": bool(settings["pay_at_hotel_enabled"]),
-        "policy_text": _format_policy_text(free_hours, bool(settings["pay_at_hotel_enabled"])),
+        "policy_text": _format_policy_text(free_hours),
     }
 
     raw_token = secrets.token_urlsafe(24)
@@ -585,9 +581,12 @@ async def _resolve_booking_by_token(
 
 
 async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
-    """Return booking summary + hotel info for /public/bookings/{token}."""
+    """Return booking summary, hotel info, and payment context for /public/bookings/{token}."""
+    from app.payment_service import get_booking_payment_context
+
     doc, tdb, hotel = await _resolve_booking_by_token(raw_db, raw_token)
     profile = await get_hotel_profile(tdb, hotel["id"])
+    pay_ctx = await get_booking_payment_context(tdb, doc)
     return {
         "booking": _serialize_booking(doc),
         "hotel": {
@@ -599,66 +598,8 @@ async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> 
             "check_in_time": profile.get("check_in_time", "15:00"),
             "check_out_time": profile.get("check_out_time", "12:00"),
         },
+        **pay_ctx,
     }
-
-
-async def confirm_public_booking(raw_db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
-    """Idempotently confirm a held booking (pay at hotel) and create an upcoming reservation."""
-    doc, tdb, hotel = await _resolve_booking_by_token(raw_db, raw_token)
-    if doc["status"] == "confirmed":
-        return await get_public_booking_by_token(raw_db, raw_token)
-    if doc["status"] == "expired":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Your hold has expired. Please search again.",
-        )
-    if doc["status"] != "held":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot confirm booking in status '{doc['status']}'.",
-        )
-    settings = await get_booking_settings(tdb)
-    if not settings["pay_at_hotel_enabled"]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Pay-at-hotel confirmation is currently disabled for this property.",
-        )
-
-    now = datetime.now(UTC)
-    reservation_doc = {
-        "booking_code": doc["code"],
-        "stay_nonce": secrets.token_hex(6),
-        "guest_name": doc["guest_name"],
-        "guest_email": doc["guest_email"],
-        "room_number": doc["room_number"],
-        "check_in": doc["check_in"],
-        "check_out": doc["check_out"],
-        "status": "upcoming",
-        "source": "public_booking",
-        "created_at": now,
-    }
-    res_insert = await tdb["reservations"].insert_one(reservation_doc)
-    await tdb["bookings"].update_one(
-        {"_id": doc["_id"], "status": "held"},
-        {
-            "$set": {
-                "status": "confirmed",
-                "reservation_id": str(res_insert.inserted_id),
-                "confirmed_at": now,
-                "updated_at": now,
-            }
-        },
-    )
-    await record_audit_event(
-        tdb,
-        actor_id="visitor",
-        actor_role="guest",
-        actor_type="user",
-        action="booking.confirmed",
-        task_id=str(doc["_id"]),
-        note=f"Confirmed {doc['code']} (room {doc['room_number']}) for {mask_email(doc['guest_email'])}",
-    )
-    return await get_public_booking_by_token(raw_db, raw_token)
 
 
 async def cancel_public_booking(
@@ -713,6 +654,12 @@ async def cancel_public_booking(
         task_id=str(doc["_id"]),
         note=f"Cancelled {doc['code']} (late={late}) for {mask_email(doc['guest_email'])}",
     )
+    if not late and doc.get("payment_status") == "paid":
+        from app.payment_service import refund_booking_payment_auto
+
+        await refund_booking_payment_auto(
+            tdb, doc, reason=reason.strip() or "Free-window cancellation by guest"
+        )
     return await get_public_booking_by_token(raw_db, raw_token)
 
 

@@ -1,6 +1,6 @@
-import { AlertTriangle, CheckCircle2, Clock, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
 
@@ -31,13 +31,14 @@ interface PublicBookingPayload {
       total?: number;
     };
     policy_snapshot: {
-      pay_at_hotel_enabled?: boolean;
       policy_text?: string;
     };
     hold_expires_at: string | null;
     late_cancellation: boolean;
     would_be_late_cancellation: boolean;
     cancel_reason: string | null;
+    payment_status?: string | null;
+    payment_method?: string | null;
   };
   hotel: {
     name: string;
@@ -47,6 +48,30 @@ interface PublicBookingPayload {
     currency: string;
     check_in_time: string;
     check_out_time: string;
+  };
+  payment?: {
+    id: string;
+    provider_ref: string;
+    amount: number;
+    currency: string;
+    display_amount: number;
+    display_currency: string;
+    converted_to_inr: boolean;
+    status: "created" | "pending" | "paid" | "failed" | "expired" | "refund_pending" | "refunded";
+    link_url: string;
+  } | null;
+  payment_settings?: {
+    pay_now_enabled: boolean;
+    charge_rule: string;
+    demo_exchange_rate: number;
+  };
+  charge_preview?: {
+    amount: number;
+    currency: string;
+    display_amount: number;
+    display_currency: string;
+    converted_to_inr: boolean;
+    demo_exchange_rate: number;
   };
 }
 
@@ -58,14 +83,18 @@ function formatCountdown(ms: number): string {
 }
 
 /**
- * Public booking status, 15-minute hold countdown, pay-at-hotel confirmation, and cancellation page (/bookings/:token).
+ * Public booking status, 15-minute hold countdown, online payment, and cancellation page (/bookings/:token).
  */
 export function PublicBookingPage() {
   const { token = "" } = useParams<{ token: string }>();
+  const [searchParams] = useSearchParams();
+  const paymentReturn = searchParams.get("payment_return") === "1";
   const [data, setData] = useState<PublicBookingPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const [paymentModalUrl, setPaymentModalUrl] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const load = useCallback(async () => {
@@ -94,24 +123,62 @@ export function PublicBookingPage() {
     return () => window.clearInterval(timer);
   }, [data?.booking.status]);
 
-  async function handleConfirm() {
-    setActing(true);
+  const waitingForPayment =
+    Boolean(
+      data &&
+        data.booking.status !== "confirmed" &&
+        (paymentReturn || data.payment?.status === "pending" || data.payment?.status === "created"),
+    );
+
+  useEffect(() => {
+    if (!waitingForPayment) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `${API_URL}/public/bookings/${encodeURIComponent(token)}/payment-status`,
+        );
+        if (res.ok && active) {
+          const next = (await res.json()) as PublicBookingPayload;
+          setData(next);
+          if (next.booking.status === "confirmed") {
+            setPaymentModalUrl(null);
+          }
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [waitingForPayment, token]);
+
+  async function handlePayNow() {
+    setPaying(true);
     setError(null);
     try {
       const res = await fetch(
-        `${API_URL}/public/bookings/${encodeURIComponent(token)}/confirm`,
+        `${API_URL}/public/bookings/${encodeURIComponent(token)}/pay`,
         { method: "POST" },
       );
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail || "Unable to confirm booking");
+        throw new Error(body.detail || "Unable to start online payment");
       }
-      setData((await res.json()) as PublicBookingPayload);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Confirmation failed");
+      const payData = (await res.json()) as { link_url?: string };
+      if (!payData.link_url) {
+        throw new Error("Payment link URL missing");
+      }
+      setPaymentModalUrl(payData.link_url);
       await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Payment link failed");
     } finally {
-      setActing(false);
+      setPaying(false);
     }
   }
 
@@ -162,7 +229,7 @@ export function PublicBookingPage() {
     );
   }
 
-  const { booking, hotel } = data;
+  const { booking, hotel, payment, payment_settings: paySettings, charge_preview: chargePreview } = data;
   const expiresMs = booking.hold_expires_at ? new Date(booking.hold_expires_at).getTime() : 0;
   const remainingMs = Math.max(0, expiresMs - nowMs);
   const isExpired =
@@ -207,9 +274,13 @@ export function PublicBookingPage() {
               <div className="flex items-center gap-3">
                 <Clock className="h-6 w-6 text-gold-300" />
                 <div>
-                  <div className="text-sm font-semibold text-ivory">Room held for you</div>
+                  <div className="text-sm font-semibold text-ivory">
+                    {waitingForPayment ? "Waiting for payment..." : "Room held for you"}
+                  </div>
                   <div className="text-xs text-slate-300">
-                    Confirm before the timer runs out to lock in your stay.
+                    {waitingForPayment
+                      ? "Verifying your payment status with Cashfree. This updates automatically."
+                      : "Confirm before the timer runs out to lock in your stay."}
                   </div>
                 </div>
               </div>
@@ -217,13 +288,35 @@ export function PublicBookingPage() {
                 {formatCountdown(remainingMs)}
               </div>
             </div>
+
+            {chargePreview?.converted_to_inr && (
+              <div className="mt-3 rounded-lg border border-gold-500/25 bg-navy-950/60 px-3 py-2 text-xs text-gold-200">
+                Charged in {chargePreview.currency} ({chargePreview.currency}{" "}
+                {chargePreview.amount.toLocaleString()}) at {chargePreview.demo_exchange_rate} per{" "}
+                {chargePreview.display_currency}
+              </div>
+            )}
+
+            {payment?.status === "failed" && (
+              <div className="mt-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-rose-200">
+                Payment was not completed. You can try again while your hold is active.
+              </div>
+            )}
+
             <div className="mt-4 flex flex-wrap gap-3">
-              {booking.policy_snapshot.pay_at_hotel_enabled !== false && (
-                <Button disabled={acting} onClick={() => void handleConfirm()}>
-                  {acting ? "Confirming..." : "Confirm booking (pay at hotel)"}
+              {paySettings?.pay_now_enabled !== false && (
+                <Button disabled={paying || acting} onClick={() => void handlePayNow()}>
+                  <CreditCard className="h-4 w-4" />
+                  <span>
+                    {paying
+                      ? "Opening checkout..."
+                      : payment?.status === "failed"
+                        ? "Try again"
+                        : "Pay now"}
+                  </span>
                 </Button>
               )}
-              <Button variant="secondary" disabled={acting} onClick={() => void handleCancel()}>
+              <Button variant="secondary" disabled={acting || paying} onClick={() => void handleCancel()}>
                 Release hold
               </Button>
             </div>
@@ -255,11 +348,19 @@ export function PublicBookingPage() {
               <CheckCircle2 className="mt-0.5 h-5 w-5 text-success" />
               <div className="space-y-1">
                 <div className="text-base font-semibold text-ivory">
-                  Booking confirmed (Pay at hotel)
+                  {booking.payment_status === "paid"
+                    ? "Payment received, booking confirmed"
+                    : "Booking confirmed"}
                 </div>
                 <p className="text-xs text-slate-300">
                   Your reservation {booking.code} for Room {booking.room_number} is confirmed.
                 </p>
+                {booking.payment_status === "paid" && payment && (
+                  <p className="text-xs font-mono text-gold-300">
+                    Amount paid: {payment.currency} {payment.amount.toLocaleString()} · Ref:{" "}
+                    {payment.provider_ref}
+                  </p>
+                )}
               </div>
             </div>
           </Card>
@@ -372,6 +473,45 @@ export function PublicBookingPage() {
           )}
         </Card>
       </div>
+
+      <footer className="mx-auto mt-10 max-w-2xl border-t border-gold-500/20 pt-5 text-center text-xs text-slate-400">
+        Demo hotel · synthetic data
+      </footer>
+
+      {paymentModalUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cashfree Payment Checkout"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => {
+            setPaymentModalUrl(null);
+            void load();
+          }}
+        >
+          <div
+            className="relative w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              aria-label="Close payment"
+              onClick={() => {
+                setPaymentModalUrl(null);
+                void load();
+              }}
+              className="absolute right-2.5 top-2.5 z-10 rounded-full bg-black/10 p-1.5 text-slate-700 hover:bg-black/20"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <iframe
+              src={paymentModalUrl}
+              title="Cashfree Payment Checkout"
+              className="h-[620px] w-full border-0 bg-white"
+            />
+          </div>
+        </div>
+      )}
     </main>
   );
 }

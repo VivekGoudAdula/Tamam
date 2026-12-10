@@ -172,6 +172,10 @@ export function PublicHotelsPage() {
           </div>
         )}
       </main>
+
+      <footer className="border-t border-gold-500/20 px-4 py-6 text-center text-xs text-pearl/55 sm:px-6">
+        Demo hotel · synthetic data
+      </footer>
     </div>
   );
 }
