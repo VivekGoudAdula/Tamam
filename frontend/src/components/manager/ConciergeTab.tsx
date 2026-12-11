@@ -6,15 +6,29 @@ import { ApiError, apiRequest } from "../../lib/api";
 interface ConciergeSession {
   session_id: string;
   language: string;
+  last_error_type?: string | null;
   message_count: number;
   preview: string;
   updated_at: string | null;
-  messages: { role: string; content: string; created_at: string | null }[];
+  messages: { role: string; content: string; error_type?: string | null; created_at: string | null }[];
+}
+
+interface ConciergeFunnel {
+  days: number;
+  conversations: number;
+  proposals: number;
+  holds: number;
+  paid: number;
+  conversion_rate: number;
+  top_dropoff: string;
+  assisted_revenue: number;
+  currency: string;
 }
 
 interface ConciergeOverview {
   today_calls: number;
   daily_budget: number;
+  funnel?: ConciergeFunnel;
   sessions: ConciergeSession[];
 }
 
@@ -22,6 +36,7 @@ interface ConciergeOverview {
  * Manager read-only Ask Tamam concierge conversation log and daily AI budget monitor.
  */
 export function ConciergeTab() {
+  const [days, setDays] = useState<7 | 30>(7);
   const [data, setData] = useState<ConciergeOverview | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -30,14 +45,14 @@ export function ConciergeTab() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const res = await apiRequest<ConciergeOverview>("/manager/concierge");
+      const res = await apiRequest<ConciergeOverview>(`/manager/concierge?days=${days}`);
       setData(res);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load concierge overview");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [days]);
 
   useEffect(() => {
     void load();
@@ -54,15 +69,62 @@ export function ConciergeTab() {
             Read-only Ask Tamam visitor conversations (retained 7 days) and today&apos;s AI usage.
           </p>
         </div>
-        <Button size="sm" variant="secondary" onClick={() => void load()}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          <span>Refresh</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          {([7, 30] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDays(d)}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                days === d
+                  ? "bg-gold-500 text-navy-950"
+                  : "border border-line text-muted hover:text-ink"
+              }`}
+            >
+              {d}d
+            </button>
+          ))}
+          <Button size="sm" variant="secondary" onClick={() => void load()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Refresh</span>
+          </Button>
+        </div>
       </div>
 
       {error && (
         <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">
           {error}
+        </div>
+      )}
+
+      {data?.funnel && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Card className="p-4">
+            <div className="text-[11px] uppercase tracking-wider text-muted">
+              Funnel ({data.funnel.days}d)
+            </div>
+            <div className="mt-1 font-mono text-sm font-semibold text-navy-950">
+              {data.funnel.conversations} conv → {data.funnel.proposals} prop → {data.funnel.holds} hold → {data.funnel.paid} paid
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] uppercase tracking-wider text-muted">Conversion rate</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-navy-950">
+              {data.funnel.conversion_rate}%
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] uppercase tracking-wider text-muted">Top drop-off</div>
+            <div className="mt-1 text-sm font-semibold text-navy-950">
+              {data.funnel.top_dropoff}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-[11px] uppercase tracking-wider text-muted">Assisted revenue</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-navy-950">
+              {data.funnel.currency} {data.funnel.assisted_revenue.toLocaleString()}
+            </div>
+          </Card>
         </div>
       )}
 
@@ -117,6 +179,9 @@ export function ConciergeTab() {
                       <span className="font-mono text-xs text-muted">{sess.session_id}</span>
                       <Badge tone="gold">{sess.language.toUpperCase()}</Badge>
                       <Badge tone="neutral">{sess.message_count} msgs</Badge>
+                      {sess.last_error_type && (
+                        <Badge tone="danger">error: {sess.last_error_type}</Badge>
+                      )}
                     </div>
                     <p className="mt-1 truncate text-sm text-ink">{sess.preview || "—"}</p>
                   </div>
@@ -137,8 +202,11 @@ export function ConciergeTab() {
                             : "border border-gold-500/25 bg-gold-500/10 text-ink"
                         }`}
                       >
-                        <div className="mb-0.5 font-semibold uppercase tracking-wide text-[10px] text-muted">
-                          {m.role === "visitor" ? "Visitor" : "Ask Tamam (AI)"}
+                        <div className="mb-0.5 flex items-center justify-between font-semibold uppercase tracking-wide text-[10px] text-muted">
+                          <span>{m.role === "visitor" ? "Visitor" : "Ask Tamam (AI)"}</span>
+                          {m.error_type && (
+                            <span className="text-danger">{m.error_type}</span>
+                          )}
                         </div>
                         <div className="whitespace-pre-wrap">{m.content}</div>
                       </div>

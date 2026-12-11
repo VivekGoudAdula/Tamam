@@ -148,10 +148,13 @@ async def patch_lead(
 
 
 @router.get("/concierge")
-async def read_concierge_overview(current_user: ManagerUser) -> dict[str, Any]:
-    """Return read-only concierge conversations and today's LLM calls vs daily budget."""
+async def read_concierge_overview(
+    current_user: ManagerUser,
+    days: Literal[7, 30] = Query(default=7),
+) -> dict[str, Any]:
+    """Return read-only concierge conversations, today's LLM calls vs daily budget, and 7/30d funnel."""
     return await get_manager_concierge_overview(
-        db_manager.get_database(), get_user_tenant_db(current_user)
+        db_manager.get_database(), get_user_tenant_db(current_user), days=days
     )
 
 
@@ -182,6 +185,7 @@ async def get_bookings(
     code: str | None = Query(default=None),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
+    source: Literal["web", "concierge"] | None = Query(default=None),
 ) -> list[dict[str, Any]]:
     """List hotel bookings with filters."""
     return await list_manager_bookings(
@@ -191,6 +195,7 @@ async def get_bookings(
         code=code,
         date_from=date_from,
         date_to=date_to,
+        source=source,
     )
 
 
