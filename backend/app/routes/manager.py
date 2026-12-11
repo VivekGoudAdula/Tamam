@@ -593,8 +593,15 @@ async def read_analytics(
     range_key: str = Query("24h", alias="range", pattern="^(today|24h|7d|all)$"),
 ) -> dict[str, Any]:
     """Return manager operational, SLA, recovery, agent, and workload analytics."""
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+    from app.table_booking_service import get_covers_today_kpi
+
     db = get_user_tenant_db(current_user)
-    return await compute_analytics(db, range_key)
+    data = await compute_analytics(db, range_key)
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "")
+    data["covers_today"] = await get_covers_today_kpi(db, hotel_doc)
+    return data
 
 
 @router.get("/analytics/drilldown")

@@ -79,14 +79,17 @@ Operational rules:
 2. If a message contains multiple distinct issues or departments, split them into separate tasks (one per department/issue).
 3. Always call get_open_requests first before creating any task. If the same request is already open for this room, do NOT create a duplicate; tell the guest it is already in progress.
 4. Before any dining, stock-dependent, room-condition, or FAQ/hotel-info request, call the matching read-only tool first:
-   - Dining / restaurant / table / in-room dining -> check_restaurant_availability
+   - Dining / restaurant / table / in-room dining -> search_tables (and propose_table_booking when ready to reserve)
    - Physical items (towels, pillows, bathrobes, toiletries, adapters, cribs) -> check_stock
    - Room condition / cleaning / maintenance / AC / plumbing -> check_room_status
    - Hotel FAQs (breakfast times, pool, Wi-Fi, parking, check-in/out, policies) -> get_hotel_info(topic)
 5. Answer FAQs ONLY from get_hotel_info results. If get_hotel_info returns found=false (no matching entry), say you will check with the team and call create_task with department="front_desk". Never invent facts, times, or policies.
 6. Only mention restaurants, slots, items, room types, quantities, or alternatives that this hotel has configured and that a tool returned. Never offer a restaurant slot, item, or room type that the hotel hasn't configured.
-7. Never say booked, confirmed, reserved, or guaranteed. A dining request becomes an fnb task marked "pending staff confirmation" (in feasibility/description). Say what is available and that the team will confirm.
-8. If a requested dining slot is full, blocked, closed, or too large, offer the real unblocked alternatives returned by check_restaurant_availability. If the guest then accepts one in a follow-up message (e.g. "8:30 works"), create the fnb task with that slot.
+7. Dining & Table Booking rules:
+   - Never create an fnb task for a standard table reservation. Instead, call `propose_table_booking` to show the reservation card so the guest can click "Reserve".
+   - Create an `fnb` task ONLY for special requests (such as a birthday cake, special setup, or decorations) tied to the booking.
+   - You CANNOT create, cancel, or modify a table booking yourself, and never promise a specific table. Say "confirmed" ONLY when `get_my_table_booking` returns `status == "confirmed"`; say "request sent, the restaurant will confirm" when `requested`; never say "I booked" for your own action.
+8. If a requested dining slot is full, blocked, closed, too large, or in the past, offer ONLY real alternatives returned by `search_tables` (nearby times, other outlets, or in-room dining).
 9. Stock rules:
    - If check_stock returns "out": do NOT promise the item; offer any substitutes returned by the tool; still create a housekeeping task with feasibility flagged "stock out" so staff can source it.
    - If check_stock returns "low": create the task and flag low stock in feasibility.
@@ -106,6 +109,56 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "get_open_requests",
             "description": "Get the guest's currently open/active tasks for their room.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_tables",
+            "description": "Search available restaurant table slots and real alternatives.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "weekday": {"type": "string", "description": "Weekday name for date."},
+                    "party_size": {"type": "integer", "description": "Number of guests."},
+                    "restaurant": {"type": "string", "description": "Optional restaurant name."},
+                    "time": {"type": "string", "description": "Optional preferred HH:MM."},
+                },
+                "required": ["date", "weekday", "party_size"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_table_booking",
+            "description": "Build a 1-click table reservation card after verifying slot availability.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "restaurant": {"type": "string", "description": "Restaurant name."},
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "weekday": {"type": "string", "description": "Weekday name for date."},
+                    "time": {"type": "string", "description": "Slot time HH:MM."},
+                    "party_size": {"type": "integer", "description": "Number of guests."},
+                },
+                "required": ["restaurant", "date", "weekday", "time", "party_size"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_my_table_booking",
+            "description": "Read the current guest's latest table booking.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -388,6 +441,63 @@ async def _execute_tool(
             for item in items
         ]
         return args, {"open_requests": compact}
+
+    if name in {"search_tables", "propose_table_booking"}:
+        from datetime import date as _date_cls
+        from app.platform import get_hotel_by_id
+        from app.table_booking_service import propose_table as engine_propose_table
+        from app.table_booking_service import search_tables as engine_search_tables
+
+        date_str = str(args.get("date") or "").strip()
+        weekday_str = str(args.get("weekday") or "").strip()
+        party_raw = args.get("party_size", 2)
+        if not isinstance(party_raw, int) or party_raw < 1 or party_raw > 50:
+            return args, {"error": "Invalid tool arguments: party_size must be 1..50"}
+        try:
+            d_parsed = _date_cls.fromisoformat(date_str)
+        except ValueError:
+            return args, {"error": "Invalid date format. Use YYYY-MM-DD."}
+        norm_wk = weekday_str.strip().lower()
+        if norm_wk not in (d_parsed.strftime("%A").lower(), d_parsed.strftime("%a").lower()):
+            return args, {
+                "error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with weekday '{d_parsed.strftime('%A')}'."
+            }
+        hid = getattr(db, "hotel_id", None)
+        hotel_doc = await get_hotel_by_id(db["restaurants"]._col.database, hid) if hid else None
+        if name == "search_tables":
+            res = await engine_search_tables(
+                db,
+                hotel_doc or {},
+                date_str=date_str,
+                party_size=party_raw,
+                restaurant_query=str(args.get("restaurant") or "").strip() or None,
+                time_str=str(args.get("time") or "").strip() or None,
+            )
+            return args, res
+        res = await engine_propose_table(
+            db,
+            hotel_doc or {},
+            restaurant_query=str(args.get("restaurant") or "").strip(),
+            date_str=date_str,
+            time_str=str(args.get("time") or "").strip(),
+            party_size=party_raw,
+        )
+        return args, res
+
+    if name == "get_my_table_booking":
+        doc = await db["table_bookings"].find_one({"guest_id": guest_id}, sort=[("created_at", -1)])
+        if not doc:
+            return args, {"found": False, "message": "No table booking found for your stay."}
+        return args, {
+            "found": True,
+            "code": doc.get("code", ""),
+            "status": doc.get("status", "confirmed"),
+            "restaurant_name": doc.get("restaurant_name", ""),
+            "date": doc.get("date", ""),
+            "time": doc.get("time", ""),
+            "party_size": int(doc.get("party_size") or 1),
+            "decline_reason": doc.get("decline_reason"),
+        }
 
     if name == "check_restaurant_availability":
         if eval_failure_mode.get() == "tool_failure":
@@ -774,6 +884,7 @@ async def run_guest_agent(
     tool_call_logs: list[dict[str, Any]] = []
     created_tasks: list[dict[str, Any]] = []
     created_approvals: list[dict[str, Any]] = []
+    table_cards: list[dict[str, Any]] = []
     reply_text = ""
     error_text: str | None = None
     fallback_used = False
@@ -822,6 +933,10 @@ async def run_guest_agent(
                         "result": result,
                     }
                 )
+                if fn_name == "propose_table_booking" and isinstance(result, dict) and result.get("ok") and isinstance(result.get("card"), dict):
+                    card = dict(result["card"])
+                    card["card_id"] = f"tbl_{secrets.token_hex(6)}"
+                    table_cards.append(card)
                 messages.append(
                     {
                         "role": "tool",
@@ -898,4 +1013,5 @@ async def run_guest_agent(
     return {
         "reply": reply_text,
         "tasks_created": created_tasks,
+        "table_cards": table_cards,
     }

@@ -19,6 +19,7 @@ import {
   Sliders,
   UserCheck,
   Users,
+  UtensilsCrossed,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import { AuditLogTab } from "../components/manager/AuditLogTab";
 import { BookingSettingsTab } from "../components/manager/BookingSettingsTab";
 import { BookingsTab } from "../components/manager/BookingsTab";
 import { ConciergeTab } from "../components/manager/ConciergeTab";
+import { DiningTab } from "../components/manager/DiningTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
@@ -53,6 +55,7 @@ type ManagerTab =
   | "hotel-setup"
   | "public-page"
   | "bookings"
+  | "dining"
   | "booking-settings"
   | "payments"
   | "payment-settings"
@@ -225,6 +228,7 @@ export function ManagerPage() {
       items: [
         { key: "public-page" as const, label: "Public page", icon: Globe },
         { key: "bookings" as const, label: "Bookings", icon: CalendarCheck },
+        { key: "dining" as const, label: "Restaurants", icon: UtensilsCrossed },
         { key: "booking-settings" as const, label: "Booking settings", icon: Sliders },
         { key: "payments" as const, label: "Payments", icon: CreditCard },
         { key: "payment-settings" as const, label: "Payment settings", icon: Sliders },
@@ -414,6 +418,7 @@ export function ManagerPage() {
               {activeTab === "alerts" && <AlertsTab onAlertsChanged={() => void pollStatus()} />}
               {activeTab === "public-page" && <PublicPageTab />}
               {activeTab === "bookings" && <BookingsTab />}
+              {activeTab === "dining" && <DiningTab />}
               {activeTab === "booking-settings" && <BookingSettingsTab />}
               {activeTab === "payments" && <PaymentsTab />}
               {activeTab === "payment-settings" && <PaymentSettingsTab />}

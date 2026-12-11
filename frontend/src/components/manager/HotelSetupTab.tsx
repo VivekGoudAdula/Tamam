@@ -97,6 +97,11 @@ interface RestaurantRow {
   seats_per_slot: number;
   max_party_size: number;
   in_room_dining: boolean;
+  auto_confirm?: boolean;
+  min_lead_hours?: number;
+  cancel_cutoff_hours?: number;
+  approval_above_party?: number;
+  request_timeout_minutes?: number;
 }
 
 interface SlotRow {
@@ -267,6 +272,11 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
   const [restSeats, setRestSeats] = useState("24");
   const [restParty, setRestParty] = useState("8");
   const [restInRoom, setRestInRoom] = useState(false);
+  const [restAutoConfirm, setRestAutoConfirm] = useState(true);
+  const [restMinLead, setRestMinLead] = useState("2");
+  const [restCancelCutoff, setRestCancelCutoff] = useState("2");
+  const [restApprovalAbove, setRestApprovalAbove] = useState("8");
+  const [restReqTimeout, setRestReqTimeout] = useState("60");
   const [restHours, setRestHours] = useState<Record<string, WeekdayHours>>(defaultOpeningHours);
   const [selectedRestId, setSelectedRestId] = useState<string | null>(null);
   const [slots, setSlots] = useState<SlotRow[]>([]);
@@ -556,6 +566,11 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
         seats_per_slot: Number(restSeats),
         max_party_size: Number(restParty),
         in_room_dining: restInRoom,
+        auto_confirm: restAutoConfirm,
+        min_lead_hours: Number(restMinLead),
+        cancel_cutoff_hours: Number(restCancelCutoff),
+        approval_above_party: Number(restApprovalAbove),
+        request_timeout_minutes: Number(restReqTimeout),
       };
       if (editingRest) {
         await apiRequest(`/manager/hotel-setup/restaurants/${editingRest.id}`, {
@@ -1241,6 +1256,11 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                   setRestSeats("24");
                   setRestParty("8");
                   setRestInRoom(false);
+                  setRestAutoConfirm(true);
+                  setRestMinLead("2");
+                  setRestCancelCutoff("2");
+                  setRestApprovalAbove("8");
+                  setRestReqTimeout("60");
                   setRestHours(defaultOpeningHours());
                   setRestOpen(true);
                 }}
@@ -1281,6 +1301,11 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                           setRestSeats(String(r.seats_per_slot));
                           setRestParty(String(r.max_party_size));
                           setRestInRoom(r.in_room_dining);
+                          setRestAutoConfirm(r.auto_confirm !== false);
+                          setRestMinLead(String(r.min_lead_hours ?? 2));
+                          setRestCancelCutoff(String(r.cancel_cutoff_hours ?? 2));
+                          setRestApprovalAbove(String(r.approval_above_party ?? 8));
+                          setRestReqTimeout(String(r.request_timeout_minutes ?? 60));
                           setRestHours(r.opening_hours || defaultOpeningHours());
                           setRestOpen(true);
                         }}
@@ -1804,6 +1829,16 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
             <input type="checkbox" checked={restInRoom} onChange={(e) => setRestInRoom(e.target.checked)} />
             <span>Supports in-room dining</span>
           </label>
+          <label className="flex items-center gap-2 text-slate-200">
+            <input type="checkbox" checked={restAutoConfirm} onChange={(e) => setRestAutoConfirm(e.target.checked)} />
+            <span>Auto-confirm bookings (unless above approval threshold)</span>
+          </label>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <Input label="Min lead (h)" tone="dark" type="number" min={0} value={restMinLead} onChange={(e) => setRestMinLead(e.target.value)} />
+            <Input label="Cancel cutoff (h)" tone="dark" type="number" min={0} value={restCancelCutoff} onChange={(e) => setRestCancelCutoff(e.target.value)} />
+            <Input label="Approval > party" tone="dark" type="number" min={1} value={restApprovalAbove} onChange={(e) => setRestApprovalAbove(e.target.value)} />
+            <Input label="Request timeout (m)" tone="dark" type="number" min={5} value={restReqTimeout} onChange={(e) => setRestReqTimeout(e.target.value)} />
+          </div>
           <div className="space-y-1.5 border-t border-gold-500/20 pt-2">
             <div className="font-semibold uppercase text-gold-300">Opening hours</div>
             {WEEKDAYS.map((day) => {

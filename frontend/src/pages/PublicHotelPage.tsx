@@ -200,6 +200,102 @@ export function PublicHotelPage() {
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const roomsSectionRef = useRef<HTMLElement>(null);
 
+  // B6 Dining table reservation state
+  const [reserveRest, setReserveRest] = useState<PublicRestaurant | null>(null);
+  const [tblDate, setTblDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [tblParty, setTblParty] = useState(2);
+  const [tblSlots, setTblSlots] = useState<
+    { time: string; seats_left: number; confirmation_mode: string }[]
+  >([]);
+  const [tblSelectedTime, setTblSelectedTime] = useState("");
+  const [tblLoadingSlots, setTblLoadingSlots] = useState(false);
+  const [tblSlotError, setTblSlotError] = useState<string | null>(null);
+  const [tblName, setTblName] = useState("");
+  const [tblEmail, setTblEmail] = useState("");
+  const [tblPhone, setTblPhone] = useState("");
+  const [tblNotes, setTblNotes] = useState("");
+  const [tblConsent, setTblConsent] = useState(false);
+  const [tblSubmitting, setTblSubmitting] = useState(false);
+  const [tblResult, setTblResult] = useState<{
+    code: string;
+    status: string;
+    restaurant_name: string;
+    date: string;
+    time: string;
+    party_size: number;
+    token?: string;
+  } | null>(null);
+
+  const loadTableSlots = useCallback(
+    async (restId: string, dStr: string, pSize: number) => {
+      setTblLoadingSlots(true);
+      setTblSlotError(null);
+      setTblSelectedTime("");
+      try {
+        const qs = new URLSearchParams({
+          date: dStr,
+          party_size: String(pSize),
+          restaurant: restId,
+        });
+        const res = await fetch(
+          `${API_URL}/public/hotels/${encodeURIComponent(slug)}/tables/availability?${qs.toString()}`,
+        );
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.detail || "Unable to load slots");
+        const firstRest = (body.restaurants || [])[0];
+        if (body.error) {
+          setTblSlotError(body.error);
+          setTblSlots([]);
+        } else if (firstRest?.reason && (!firstRest.available_slots || firstRest.available_slots.length === 0)) {
+          setTblSlotError(firstRest.reason);
+          setTblSlots([]);
+        } else {
+          setTblSlots(firstRest?.available_slots || []);
+        }
+      } catch (err) {
+        setTblSlotError(err instanceof Error ? err.message : "Failed to load dining slots");
+        setTblSlots([]);
+      } finally {
+        setTblLoadingSlots(false);
+      }
+    },
+    [slug],
+  );
+
+  async function submitPublicTableBooking(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reserveRest || !tblSelectedTime || tblSubmitting) return;
+    setTblSubmitting(true);
+    setTblSlotError(null);
+    try {
+      const res = await fetch(`${API_URL}/public/hotels/${encodeURIComponent(slug)}/table-bookings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurant_id: reserveRest.id,
+          date: tblDate,
+          time: tblSelectedTime,
+          party_size: tblParty,
+          name: tblName,
+          email: tblEmail,
+          phone: tblPhone,
+          notes: tblNotes,
+          consent: tblConsent,
+          website: "",
+          language: "en",
+          source: "web",
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.detail || "Could not reserve table");
+      setTblResult(body);
+    } catch (err) {
+      setTblSlotError(err instanceof Error ? err.message : "Could not reserve table");
+    } finally {
+      setTblSubmitting(false);
+    }
+  }
+
   const runSearch = useCallback(
     async (ci: string, co: string, ad: number, ch: number) => {
       if (!ci || !co) {
@@ -664,18 +760,178 @@ export function PublicHotelPage() {
             <h2 className="font-display text-3xl font-semibold text-ivory">Dining</h2>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {hotel.restaurants.map((rest) => (
-                <Card key={rest.id} tone="dark" className="p-5">
-                  <div className="flex items-center gap-2 text-gold-300">
-                    <Utensils className="h-4 w-4" />
-                    <span className="text-xs font-semibold uppercase tracking-wider">
-                      {rest.cuisine || "Restaurant"}
-                    </span>
+                <Card key={rest.id} tone="dark" className="flex flex-col justify-between p-5">
+                  <div>
+                    <div className="flex items-center gap-2 text-gold-300">
+                      <Utensils className="h-4 w-4" />
+                      <span className="text-xs font-semibold uppercase tracking-wider">
+                        {rest.cuisine || "Restaurant"}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 font-display text-2xl font-semibold text-ivory">{rest.name}</h3>
+                    <p className="mt-2 text-xs text-slate-300">{summarizeHours(rest.opening_hours)}</p>
                   </div>
-                  <h3 className="mt-2 font-display text-2xl font-semibold text-ivory">{rest.name}</h3>
-                  <p className="mt-2 text-xs text-slate-300">{summarizeHours(rest.opening_hours)}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="mt-4 w-full"
+                    onClick={() => {
+                      setReserveRest(rest);
+                      setTblResult(null);
+                      void loadTableSlots(rest.id, tblDate, tblParty);
+                    }}
+                  >
+                    Reserve a table
+                  </Button>
                 </Card>
               ))}
             </div>
+
+            {reserveRest && (
+              <Card tone="dark" className="space-y-4 border border-gold-500/40 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs uppercase tracking-wider text-gold-300">Reserve a table</p>
+                    <h3 className="font-display text-2xl font-semibold text-ivory">{reserveRest.name}</h3>
+                  </div>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setReserveRest(null)}>
+                    Close
+                  </Button>
+                </div>
+
+                {tblResult ? (
+                  <div className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm text-emerald-200">
+                    <div className="font-semibold">
+                      {tblResult.status === "confirmed"
+                        ? "Your table is confirmed!"
+                        : "Request received — the restaurant will confirm shortly."}
+                    </div>
+                    <div>
+                      Code: <span className="font-mono font-bold">{tblResult.code}</span> · {tblResult.date} at{" "}
+                      {tblResult.time} ({tblResult.party_size} guests)
+                    </div>
+                    {tblResult.token && (
+                      <Link
+                        to={`/t/${tblResult.token}`}
+                        className="inline-block text-xs font-semibold text-gold-300 underline"
+                      >
+                        Manage or cancel reservation
+                      </Link>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-end gap-3">
+                      <label className="text-xs text-slate-300">
+                        Date
+                        <input
+                          type="date"
+                          value={tblDate}
+                          onChange={(e) => {
+                            setTblDate(e.target.value);
+                            void loadTableSlots(reserveRest.id, e.target.value, tblParty);
+                          }}
+                          className="mt-1 block rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                      </label>
+                      <label className="text-xs text-slate-300">
+                        Party size
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={tblParty}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 2);
+                            setTblParty(val);
+                            void loadTableSlots(reserveRest.id, tblDate, val);
+                          }}
+                          className="mt-1 block w-24 rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                      </label>
+                    </div>
+
+                    {tblLoadingSlots ? (
+                      <p className="text-xs text-slate-400">Checking available tables...</p>
+                    ) : tblSlotError ? (
+                      <p className="text-xs text-amber-300">{tblSlotError}</p>
+                    ) : tblSlots.length === 0 ? (
+                      <p className="text-xs text-slate-400">No slots available for this date and party size.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {tblSlots.map((s) => (
+                          <button
+                            key={s.time}
+                            type="button"
+                            onClick={() => setTblSelectedTime(s.time)}
+                            className={`rounded-xl border px-3 py-2 text-xs transition ${
+                              tblSelectedTime === s.time
+                                ? "border-gold-400 bg-gold-500 font-semibold text-navy-950"
+                                : "border-gold-500/30 bg-navy-950 text-ivory hover:border-gold-400"
+                            }`}
+                          >
+                            {s.time} · {s.confirmation_mode === "confirmed instantly" ? "Instant" : "Request"}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {tblSelectedTime && (
+                      <form onSubmit={(e) => void submitPublicTableBooking(e)} className="grid gap-3 pt-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          value={tblName}
+                          onChange={(e) => setTblName(e.target.value)}
+                          placeholder="Full name *"
+                          className="rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                        <input
+                          type="email"
+                          required
+                          value={tblEmail}
+                          onChange={(e) => setTblEmail(e.target.value)}
+                          placeholder="Email address *"
+                          className="rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                        <input
+                          type="tel"
+                          required
+                          minLength={5}
+                          value={tblPhone}
+                          onChange={(e) => setTblPhone(e.target.value)}
+                          placeholder="Phone number *"
+                          className="rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                        <input
+                          type="text"
+                          value={tblNotes}
+                          onChange={(e) => setTblNotes(e.target.value)}
+                          placeholder="Allergies / occasion (optional)"
+                          className="rounded-lg border border-gold-500/30 bg-navy-950 px-3 py-2 text-xs text-ivory"
+                        />
+                        <label className="sm:col-span-2 flex items-center gap-2 text-xs text-slate-300">
+                          <input
+                            type="checkbox"
+                            required
+                            checked={tblConsent}
+                            onChange={(e) => setTblConsent(e.target.checked)}
+                          />
+                          <span>I consent to share my details for this table reservation.</span>
+                        </label>
+                        <div className="sm:col-span-2">
+                          <Button type="submit" disabled={tblSubmitting}>
+                            {tblSubmitting ? "Reserving..." : `Confirm table at ${tblSelectedTime}`}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </Card>
+            )}
           </section>
         )}
 

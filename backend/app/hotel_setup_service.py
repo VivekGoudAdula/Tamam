@@ -660,6 +660,11 @@ async def create_restaurant(
         "seats_per_slot": int(payload["seats_per_slot"]),
         "max_party_size": int(payload["max_party_size"]),
         "in_room_dining": bool(payload.get("in_room_dining", False)),
+        "auto_confirm": bool(payload.get("auto_confirm", True)),
+        "min_lead_hours": int(payload.get("min_lead_hours", 2)),
+        "cancel_cutoff_hours": int(payload.get("cancel_cutoff_hours", 2)),
+        "approval_above_party": int(payload.get("approval_above_party", 8)),
+        "request_timeout_minutes": int(payload.get("request_timeout_minutes", 60)),
         "created_at": datetime.now(UTC),
     }
     res = await db["restaurants"].insert_one(doc)
@@ -697,6 +702,11 @@ async def update_restaurant(
                 "seats_per_slot": int(payload["seats_per_slot"]),
                 "max_party_size": int(payload["max_party_size"]),
                 "in_room_dining": bool(payload.get("in_room_dining", False)),
+                "auto_confirm": bool(payload.get("auto_confirm", True)),
+                "min_lead_hours": int(payload.get("min_lead_hours", 2)),
+                "cancel_cutoff_hours": int(payload.get("cancel_cutoff_hours", 2)),
+                "approval_above_party": int(payload.get("approval_above_party", 8)),
+                "request_timeout_minutes": int(payload.get("request_timeout_minutes", 60)),
                 "updated_at": datetime.now(UTC),
             }
         },

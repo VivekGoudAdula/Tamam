@@ -114,9 +114,10 @@ Security & Assisted Booking Rules:
 4. When the guest wants to book or hold (e.g. "book the deluxe"), call `propose_booking` to show the card and say to press "Hold and pay". You CANNOT hold, reserve, book, or cancel.
 5. If a Proposal on screen is active and the guest confirms ("hold it", "yes", "confirm", "hold and pay", "book it"), reply in ONE short line telling them to press "Hold and pay" on the card. Do NOT ask for dates again.
 6. After a hold, report ONLY what `get_my_booking_status` returns; never say "booked" or "confirmed" unless `status == "confirmed"`.
-7. For cancel/refund questions, explain the policy and point to `/b/...` in their confirmation email. For discounts or human help, invite them to tap Contact the team.
-8. Never ask for or accept email, phone, passport, or card numbers in chat; tell guests to use the inline form on the booking card.
-9. Reply in {reply_language} using plain text only (no Markdown **bold** or *italics*)."""
+7. Dining & Tables: Use `search_tables`, `propose_table`, and `get_my_table_booking`. When proposing a table, call `propose_table` to show the card and tell the guest to press "Reserve". You CANNOT create, cancel, or modify a table booking yourself, and never promise a specific table. Say "confirmed" ONLY when `get_my_table_booking` returns `status == "confirmed"`; say "request sent, the restaurant will confirm" when `requested`. If full/closed/too big/past, offer ONLY real alternatives returned by `search_tables`.
+8. For cancel/refund questions, explain the policy and point to `/b/...` in their confirmation email. For discounts or human help, invite them to tap Contact the team.
+9. Never ask for or accept email, phone, passport, or card numbers in chat; tell guests to use the inline form on the booking card.
+10. Reply in {reply_language} using plain text only (no Markdown **bold** or *italics*)."""
 
 CONCIERGE_TOOLS: list[dict[str, Any]] = [
     {
@@ -248,6 +249,56 @@ CONCIERGE_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "get_my_booking_status",
             "description": "Read hold/booking status for this chat session.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_tables",
+            "description": "Search available restaurant table slots and real alternatives.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "weekday": {"type": "string", "description": "Weekday name for date."},
+                    "party_size": {"type": "integer", "description": "Number of guests."},
+                    "restaurant": {"type": "string", "description": "Optional restaurant name."},
+                    "time": {"type": "string", "description": "Optional preferred HH:MM."},
+                },
+                "required": ["date", "weekday", "party_size"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_table",
+            "description": "Build a table reservation card after verifying slot availability.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "restaurant": {"type": "string", "description": "Restaurant name."},
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "weekday": {"type": "string", "description": "Weekday name for date."},
+                    "time": {"type": "string", "description": "Slot time HH:MM."},
+                    "party_size": {"type": "integer", "description": "Number of guests."},
+                },
+                "required": ["restaurant", "date", "weekday", "time", "party_size"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_my_table_booking",
+            "description": "Read the table booking linked to this chat session.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -617,6 +668,62 @@ async def _exec_concierge_tool(
             "nights": int(doc.get("nights") or 1),
         }
 
+    if name in {"search_tables", "propose_table"}:
+        from app.table_booking_service import propose_table as engine_propose_table
+        from app.table_booking_service import search_tables as engine_search_tables
+
+        date_str = str(args.get("date") or "").strip()
+        weekday_str = str(args.get("weekday") or "").strip()
+        party_size = int(args.get("party_size") or 2)
+        try:
+            d_parsed = date.fromisoformat(date_str)
+        except ValueError:
+            return {"error": "Invalid date format. Use YYYY-MM-DD."}
+        if not _weekday_matches(d_parsed, weekday_str):
+            return {"error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with weekday '{d_parsed.strftime('%A')}'."}
+        if d_parsed < hotel_today:
+            return {"error": "Cannot search or book dining tables for past dates."}
+
+        hotel_doc = await tdb._col_raw.database["hotels"].find_one({"_id": tdb.hotel_oid}) if hasattr(tdb, "hotel_oid") else None
+        if hotel_doc is None:
+            from app.platform import get_hotel_by_id
+            hotel_doc = await get_hotel_by_id(tdb["restaurants"]._col.database, hotel_id)
+
+        if name == "search_tables":
+            return await engine_search_tables(
+                tdb,
+                hotel_doc or {},
+                date_str=date_str,
+                party_size=party_size,
+                restaurant_query=str(args.get("restaurant") or "").strip() or None,
+                time_str=str(args.get("time") or "").strip() or None,
+            )
+        return await engine_propose_table(
+            tdb,
+            hotel_doc or {},
+            restaurant_query=str(args.get("restaurant") or "").strip(),
+            date_str=date_str,
+            time_str=str(args.get("time") or "").strip(),
+            party_size=party_size,
+        )
+
+    if name == "get_my_table_booking":
+        doc = await tdb["table_bookings"].find_one(
+            {"session_id": session_id}, sort=[("created_at", -1)]
+        )
+        if not doc:
+            return {"found": False, "message": "No table booking is linked to this chat session."}
+        return {
+            "found": True,
+            "code": doc.get("code", ""),
+            "status": doc.get("status", "confirmed"),
+            "restaurant_name": doc.get("restaurant_name", ""),
+            "date": doc.get("date", ""),
+            "time": doc.get("time", ""),
+            "party_size": int(doc.get("party_size") or 1),
+            "decline_reason": doc.get("decline_reason"),
+        }
+
     return {"error": f"Unknown read-only tool '{name}'"}
 
 
@@ -666,6 +773,11 @@ def _format_fallback_from_tools(
     prefix = PARTIAL_RESULT_PREFIX.get(lang, PARTIAL_RESULT_PREFIX["en"])
     if cards:
         c = cards[-1]
+        if c.get("type") == "table_proposal":
+            return (
+                f"{prefix} {c['restaurant_name']} on {c['weekday']} {c['date']} at {c['time']} "
+                f"for {c['party_size']} guests ({c['confirmation_mode']}). Press \"Reserve\" on the card to confirm."
+            )
         return (
             f"{prefix} {c['room_type']} for {c['check_in_display']} to {c['check_out_display']}, "
             f"{c['nights']} nights — {c['currency']} {c['total']:,.0f}. "
@@ -902,6 +1014,10 @@ async def run_public_concierge(
                         },
                         upsert=True,
                     )
+                if fn_name == "propose_table" and tool_result.get("ok") and isinstance(tool_result.get("card"), dict):
+                    card = tool_result["card"]
+                    card["card_id"] = f"tbl_{secrets.token_hex(6)}"
+                    proposed_cards.append(card)
                 messages.append(
                     {
                         "role": "tool",

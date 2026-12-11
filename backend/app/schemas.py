@@ -321,6 +321,11 @@ class RestaurantRequest(BaseModel):
     seats_per_slot: int = Field(default=20, ge=1, le=500)
     max_party_size: int = Field(default=8, ge=1, le=50)
     in_room_dining: bool = False
+    auto_confirm: bool = True
+    min_lead_hours: int = Field(default=2, ge=0, le=72)
+    cancel_cutoff_hours: int = Field(default=2, ge=0, le=72)
+    approval_above_party: int = Field(default=8, ge=1, le=50)
+    request_timeout_minutes: int = Field(default=60, ge=5, le=1440)
 
 
 class SlotUpdateRequest(BaseModel):
@@ -535,3 +540,65 @@ class ManagerRefundRequest(BaseModel):
 
     reason: str = Field(min_length=2, max_length=500)
     amount: float | None = Field(default=None, gt=0.0, le=10000000.0)
+
+
+class PublicTableBookingCreateRequest(BaseModel):
+    """Public restaurant table booking request."""
+
+    restaurant_id: str = Field(min_length=1, max_length=80)
+    date: str = Field(min_length=10, max_length=10)
+    time: str = Field(min_length=5, max_length=5)
+    party_size: int = Field(ge=1, le=50)
+    name: str = Field(min_length=2, max_length=120)
+    email: EmailStr
+    phone: str = Field(min_length=5, max_length=40)
+    notes: str = Field(default="", max_length=500)
+    consent: Literal[True]
+    website: str = Field(default="", max_length=200)
+    language: Literal["en", "ar", "hi", "ru"] = "en"
+    source: Literal["web", "concierge"] = "web"
+    concierge_session_id: str | None = Field(default=None, max_length=80)
+
+
+class GuestTableBookingCreateRequest(BaseModel):
+    """In-stay guest table booking request (uses stay session)."""
+
+    restaurant_id: str = Field(min_length=1, max_length=80)
+    date: str = Field(min_length=10, max_length=10)
+    time: str = Field(min_length=5, max_length=5)
+    party_size: int = Field(ge=1, le=50)
+    notes: str = Field(default="", max_length=500)
+
+
+class TableBookingCancelRequest(BaseModel):
+    """Cancel request for a table booking."""
+
+    reason: str = Field(default="", max_length=500)
+
+
+class ManagerTableBookingActionRequest(BaseModel):
+    """Manager action (decline, cancel, etc.) on a table booking."""
+
+    reason: str = Field(default="", max_length=500)
+
+
+class ManagerTableBookingMoveRequest(BaseModel):
+    """Manager request to move a table booking to another slot."""
+
+    date: str = Field(min_length=10, max_length=10)
+    time: str = Field(min_length=5, max_length=5)
+    restaurant_id: str | None = Field(default=None, max_length=80)
+
+
+class ManagerWalkInTableBookingRequest(BaseModel):
+    """Manager walk-in or phone table booking request."""
+
+    restaurant_id: str = Field(min_length=1, max_length=80)
+    date: str = Field(min_length=10, max_length=10)
+    time: str = Field(min_length=5, max_length=5)
+    party_size: int = Field(ge=1, le=50)
+    guest_name: str = Field(min_length=2, max_length=120)
+    guest_phone: str = Field(default="", max_length=40)
+    guest_email: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=500)
+    source: Literal["manager", "phone", "walk_in"] = "manager"

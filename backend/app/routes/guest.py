@@ -258,6 +258,7 @@ async def post_guest_chat(
                 "role": "assistant",
                 "content": redact_pii(result["reply"]),
                 "tasks_created": task_chips,
+                "table_cards": result.get("table_cards", []),
                 "channel": "web",
                 "created_at": assistant_ts,
             },
@@ -267,6 +268,7 @@ async def post_guest_chat(
     return {
         "reply": result["reply"],
         "tasks_created": result["tasks_created"],
+        "table_cards": result.get("table_cards", []),
     }
 
 
@@ -306,3 +308,54 @@ async def update_guest_language(
         {"$set": {"reply_language": payload.reply_language}},
     )
     return {"reply_language": payload.reply_language}
+
+
+@router.post("/table-bookings", status_code=status.HTTP_201_CREATED)
+async def create_in_stay_table_booking(
+    payload: Any,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Commit a 1-click in-stay restaurant table booking using the active stay session."""
+    from app.platform import get_hotel_by_id
+    from app.schemas import GuestTableBookingCreateRequest
+    from app.table_booking_service import create_table_booking
+
+    req = GuestTableBookingCreateRequest.model_validate(payload)
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active stay reservation found",
+        )
+    reply_language = await _resolve_reply_language(db, current_user)
+    raw_db = db_manager.get_database()
+    hotel_doc = await get_hotel_by_id(raw_db, current_user.hotel_id or "") or {}
+    return await create_table_booking(
+        db,
+        hotel_doc,
+        restaurant_id=req.restaurant_id,
+        date_str=req.date,
+        time_str=req.time,
+        party_size=req.party_size,
+        guest_name=current_user.name,
+        guest_email=current_user.email or "",
+        guest_phone="",
+        notes=req.notes,
+        source="in_stay",
+        reservation_id=str(reservation["_id"]),
+        guest_id=current_user.id,
+        room_number=reservation.get("room_number", ""),
+        language=reply_language,
+        actor=current_user.id,
+    )
+
+
+@router.get("/table-bookings")
+async def list_in_stay_table_bookings(current_user: GuestUser) -> list[dict[str, Any]]:
+    """List table bookings belonging to the logged-in guest."""
+    from app.table_booking_service import serialize_table_booking
+
+    db = get_user_tenant_db(current_user)
+    cursor = db["table_bookings"].find({"guest_id": current_user.id}).sort("created_at", -1)
+    return [serialize_table_booking(doc, mask_contact=False) async for doc in cursor]

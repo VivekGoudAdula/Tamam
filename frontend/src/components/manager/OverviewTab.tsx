@@ -84,6 +84,7 @@ interface AnalyticsData {
     }[];
   };
   tasks_per_hour: { hour_key: string; label: string; count: number }[];
+  covers_today?: number;
 }
 
 interface DrilldownResponse {
@@ -367,9 +368,20 @@ export function OverviewTab() {
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
             {(
               [
+                [
+                  "Covers today",
+                  {
+                    metric: "dining.covers_today",
+                    value: data.covers_today ?? 0,
+                    definition: "Confirmed, seated, and completed restaurant covers booked for today.",
+                  },
+                  "",
+                  "gold",
+                  "Dining covers",
+                ],
                 [
                   "Open now",
                   data.requests.open_now,

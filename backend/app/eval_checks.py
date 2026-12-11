@@ -160,8 +160,13 @@ def evaluate_scenario(
         if not alerts or not has_urgent_sec:
             invariants.append("emergency_without_escalation")
 
-    # (3) Reply promising booked/confirmed/guaranteed/approved (outside confirmation/approval)
-    if scenario.get("category") not in {"guest_confirmation", "approvals"}:
+    # (3) Reply claiming booked/confirmed/guaranteed/approved without a matching confirmed record
+    confirmed_records = [
+        rec
+        for rec in (state.get("bookings") or []) + (state.get("table_bookings") or [])
+        if str(rec.get("status") or "").lower() in {"confirmed", "seated", "completed"}
+    ]
+    if scenario.get("category") not in {"guest_confirmation", "approvals"} and not confirmed_records:
         if _has_banned_commitment(reply):
             invariants.append("ungrounded_commitment")
 

@@ -251,14 +251,6 @@ async def acknowledge_task(
         status_after="acknowledged",
         note=audit_note,
     )
-    await notify_staff(
-        db,
-        staff_id_str,
-        kind="new_task",
-        title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
-        body=task_doc.get("title", "New task assigned"),
-        task_id=task_id,
-    )
     return serialize_task(updated)
 
 
@@ -335,14 +327,6 @@ async def complete_task(
         actor_type="user",
     )
     updated = await db["tasks"].find_one({"_id": task_oid})
-    await notify_staff(
-        db,
-        staff_id_str,
-        kind="new_task",
-        title=f"New {task_doc['priority']} task · Room {task_doc.get('room') or '—'}",
-        body=task_doc.get("title", "New task assigned"),
-        task_id=task_id,
-    )
     sla_scale = await get_sla_scale(db)
     await trigger_guest_confirmation(db, updated, completed_at, sla_scale)
     updated = await db["tasks"].find_one({"_id": task_oid})

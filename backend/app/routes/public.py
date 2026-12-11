@@ -30,6 +30,14 @@ from app.schemas import (
     PublicConciergeRequest,
     PublicHoldCreateRequest,
     PublicLeadCreateRequest,
+    PublicTableBookingCreateRequest,
+    TableBookingCancelRequest,
+)
+from app.table_booking_service import (
+    cancel_public_table_booking,
+    create_table_booking,
+    get_public_table_booking,
+    search_tables,
 )
 
 router = APIRouter(prefix="/public", tags=["public"])
@@ -284,5 +292,79 @@ async def cancel_managed_booking(
     """Cancel booking from /b/:token, trigger policy-based automatic refund, and email guest."""
     raw_db = db_manager.get_database()
     return await cancel_manage_booking(
+        raw_db, token, reason=payload.reason if payload else ""
+    )
+
+
+@router.get("/hotels/{slug}/tables/availability")
+async def public_table_availability(
+    slug: str,
+    request: Request,
+    date: str = Query(...),
+    party_size: int = Query(2, ge=1, le=50),
+    restaurant: str | None = Query(None),
+    time: str | None = Query(None),
+) -> dict[str, Any]:
+    """Return available restaurant slots and alternatives for a published hotel."""
+    ip = _client_ip(request)
+    check_rate_limit(f"tbl_avail:ip:{ip}", limit=40, window_seconds=60)
+    raw_db = db_manager.get_database()
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await search_tables(
+        tdb,
+        hotel,
+        date_str=date,
+        party_size=party_size,
+        restaurant_query=restaurant,
+        time_str=time,
+    )
+
+
+@router.post("/hotels/{slug}/table-bookings", status_code=status.HTTP_201_CREATED)
+async def create_public_table_booking(
+    slug: str,
+    payload: PublicTableBookingCreateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Create a public or concierge-assisted restaurant table booking."""
+    if payload.website.strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.")
+    ip = _client_ip(request)
+    raw_db = db_manager.get_database()
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await create_table_booking(
+        tdb,
+        hotel,
+        restaurant_id=payload.restaurant_id,
+        date_str=payload.date,
+        time_str=payload.time,
+        party_size=payload.party_size,
+        guest_name=payload.name,
+        guest_email=payload.email,
+        guest_phone=payload.phone,
+        notes=payload.notes,
+        source=payload.source,
+        session_id=payload.concierge_session_id,
+        language=payload.language,
+        ip_address=ip,
+        actor="guest",
+    )
+
+
+@router.get("/table-bookings/{token}")
+async def read_public_table_booking(token: str) -> dict[str, Any]:
+    """Return public table booking details for /t/:token."""
+    raw_db = db_manager.get_database()
+    return await get_public_table_booking(raw_db, token)
+
+
+@router.post("/table-bookings/{token}/cancel")
+async def cancel_public_table_booking_route(
+    token: str,
+    payload: TableBookingCancelRequest | None = None,
+) -> dict[str, Any]:
+    """Cancel a public table booking from /t/:token before the cutoff."""
+    raw_db = db_manager.get_database()
+    return await cancel_public_table_booking(
         raw_db, token, reason=payload.reason if payload else ""
     )

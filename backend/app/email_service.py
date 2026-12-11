@@ -691,3 +691,223 @@ async def queue_booking_email(
         )
     )
     return "queued"
+
+
+_TABLE_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "table_confirmed": {
+            "subject": "{hotel} — Table confirmed ({code})",
+            "heading": "Your table is confirmed",
+            "intro": "Dear {name}, your reservation at {restaurant} is confirmed for {date} at {time} ({party_size} guests).",
+            "btn": "Manage reservation",
+        },
+        "table_requested": {
+            "subject": "{hotel} — Table request received ({code})",
+            "heading": "Table request received",
+            "intro": "Dear {name}, we have received your table request at {restaurant} for {date} at {time} ({party_size} guests). The restaurant will confirm shortly.",
+            "btn": "View request",
+        },
+        "table_declined": {
+            "subject": "{hotel} — Table request update ({code})",
+            "heading": "Table request could not be confirmed",
+            "intro": "Dear {name}, unfortunately {restaurant} could not confirm your request for {date} at {time}. {reason_line}",
+            "btn": "View details",
+        },
+        "table_cancelled": {
+            "subject": "{hotel} — Table reservation cancelled ({code})",
+            "heading": "Table reservation cancelled",
+            "intro": "Dear {name}, your table reservation ({code}) at {restaurant} for {date} at {time} has been cancelled. {reason_line}",
+            "btn": "View details",
+        },
+    },
+    "ar": {
+        "table_confirmed": {
+            "subject": "{hotel} — تم تأكيد طاولتك ({code})",
+            "heading": "تم تأكيد حجز الطاولة",
+            "intro": "عزيزي {name}، تم تأكيد حجزك في {restaurant} بتاريخ {date} الساعة {time} ({party_size} ضيوف).",
+            "btn": "إدارة الحجز",
+        },
+        "table_requested": {
+            "subject": "{hotel} — تم استلام طلب الطاولة ({code})",
+            "heading": "تم استلام طلب الطاولة",
+            "intro": "عزيزي {name}، تم استلام طلبك في {restaurant} بتاريخ {date} الساعة {time} ({party_size} ضيوف). سيؤكد المطعم قريباً.",
+            "btn": "عرض الطلب",
+        },
+        "table_declined": {
+            "subject": "{hotel} — تحديث طلب الطاولة ({code})",
+            "heading": "تعذر تأكيد طلب الطاولة",
+            "intro": "عزيزي {name}، نعتذر عن عدم تمكن {restaurant} من تأكيد طلبك بتاريخ {date} الساعة {time}. {reason_line}",
+            "btn": "عرض التفاصيل",
+        },
+        "table_cancelled": {
+            "subject": "{hotel} — تم إلغاء حجز الطاولة ({code})",
+            "heading": "تم إلغاء حجز الطاولة",
+            "intro": "عزيزي {name}، تم إلغاء حجز طاولتك ({code}) في {restaurant} بتاريخ {date} الساعة {time}. {reason_line}",
+            "btn": "عرض التفاصيل",
+        },
+    },
+    "hi": {
+        "table_confirmed": {
+            "subject": "{hotel} — टेबल कन्फर्म हो गई ({code})",
+            "heading": "आपकी टेबल कन्फर्म हो गई है",
+            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) आपकी बुकिंग कन्फर्म हो गई है।",
+            "btn": "बुकिंग प्रबंधित करें",
+        },
+        "table_requested": {
+            "subject": "{hotel} — टेबल अनुरोध प्राप्त ({code})",
+            "heading": "टेबल अनुरोध प्राप्त हुआ",
+            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) आपका अनुरोध प्राप्त हो गया है। रेस्तरां जल्द पुष्टि करेगा।",
+            "btn": "अनुरोध देखें",
+        },
+        "table_declined": {
+            "subject": "{hotel} — टेबल अनुरोध अपडेट ({code})",
+            "heading": "टेबल अनुरोध कन्फर्म नहीं हो सका",
+            "intro": "प्रिय {name}, खेद है कि {restaurant} {date} को {time} बजे आपका अनुरोध कन्फर्म नहीं कर सका। {reason_line}",
+            "btn": "विवरण देखें",
+        },
+        "table_cancelled": {
+            "subject": "{hotel} — टेबल बुकिंग रद्द ({code})",
+            "heading": "टेबल बुकिंग रद्द हो गई",
+            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे आपकी टेबल बुकिंग ({code}) रद्द कर दी गई है। {reason_line}",
+            "btn": "विवरण देखें",
+        },
+    },
+    "ru": {
+        "table_confirmed": {
+            "subject": "{hotel} — Столик подтверждён ({code})",
+            "heading": "Ваш столик подтверждён",
+            "intro": "Уважаемый(ая) {name}, ваше бронирование в {restaurant} на {date} в {time} ({party_size} гостей) подтверждено.",
+            "btn": "Управление бронью",
+        },
+        "table_requested": {
+            "subject": "{hotel} — Запрос на столик получен ({code})",
+            "heading": "Запрос на столик получен",
+            "intro": "Уважаемый(ая) {name}, мы получили ваш запрос в {restaurant} на {date} в {time} ({party_size} гостей). Ресторан скоро подтвердит.",
+            "btn": "Посмотреть запрос",
+        },
+        "table_declined": {
+            "subject": "{hotel} — Обновление по запросу столика ({code})",
+            "heading": "Запрос на столик отклонён",
+            "intro": "Уважаемый(ая) {name}, к сожалению, {restaurant} не смог подтвердить ваш запрос на {date} в {time}. {reason_line}",
+            "btn": "Подробнее",
+        },
+        "table_cancelled": {
+            "subject": "{hotel} — Бронирование столика отменено ({code})",
+            "heading": "Бронирование столика отменено",
+            "intro": "Уважаемый(ая) {name}, ваше бронирование ({code}) в {restaurant} на {date} в {time} отменено. {reason_line}",
+            "btn": "Подробнее",
+        },
+    },
+}
+
+
+async def queue_table_booking_email(
+    tdb: Any,
+    *,
+    table_booking: dict[str, Any],
+    hotel_doc: dict[str, Any],
+    email_type: str,
+    manage_url: str | None = None,
+) -> str:
+    """Queue a localized table booking email into email_events and dispatch in the background."""
+    to_email = str(table_booking.get("guest_email") or "").strip()
+    if not to_email:
+        return "skipped"
+    lang = str(table_booking.get("guest_language") or "en")
+    if lang not in _TABLE_EMAIL_COPY:
+        lang = "en"
+    tpl = _TABLE_EMAIL_COPY[lang][email_type]
+    hotel_name = str(hotel_doc.get("name") or "Hotel")
+    hotel_address = str(hotel_doc.get("address") or "")
+    hotel_phone = str(hotel_doc.get("phone") or "")
+    code = str(table_booking.get("code") or "")
+    restaurant_name = str(table_booking.get("restaurant_name") or "")
+    date_str = str(table_booking.get("date") or "")
+    time_str = str(table_booking.get("time") or "")
+    party_size = int(table_booking.get("party_size") or 1)
+    guest_name = str(table_booking.get("guest_name") or "Guest")
+    reason = str(table_booking.get("decline_reason") or table_booking.get("cancel_reason") or "").strip()
+    reason_line = f"Reason: {reason}" if reason else ""
+
+    subject = tpl["subject"].format(hotel=hotel_name, code=code)
+    heading = tpl["heading"]
+    intro = tpl["intro"].format(
+        name=guest_name,
+        restaurant=restaurant_name,
+        date=date_str,
+        time=time_str,
+        party_size=party_size,
+        code=code,
+        reason_line=reason_line,
+    )
+
+    btn_html = (
+        f"<a href='{html.escape(manage_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['btn']}</a>"
+        if manage_url
+        else ""
+    )
+    html_body = (
+        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
+        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
+        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
+        "</td></tr>"
+        "<tr><td style='padding:28px 28px 14px;'>"
+        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
+        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
+        "</td></tr>"
+        "<tr><td style='padding:8px 28px 20px;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#FAF8F4;border:1px solid #EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'>"
+        f"<tr><td style='padding:5px 0;color:#64748B;width:140px;'>Reservation code</td><td style='padding:5px 0;font-weight:700;color:#0B1426;'>{html.escape(code)}</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Restaurant</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(restaurant_name)}</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Date & time</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(date_str)} at {html.escape(time_str)}</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Party size</td><td style='padding:5px 0;color:#0B1426;'>{party_size} guests</td></tr>"
+        "</table></td></tr>"
+        + (f"<tr><td align='center' style='padding:0 28px 24px;'>{btn_html}</td></tr>" if btn_html else "")
+        + "<tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px solid #EAE3D2;font-size:12px;color:#64748B;'>"
+        f"<div>{html.escape(hotel_name)} · {html.escape(hotel_address)} · {html.escape(hotel_phone)}</div>"
+        "</td></tr></table></td></tr></table></body></html>"
+    )
+    text_body = (
+        f"{hotel_name} — {heading}\n\n"
+        f"{intro}\n\n"
+        f"Code: {code}\n"
+        f"Restaurant: {restaurant_name}\n"
+        f"Date & time: {date_str} at {time_str}\n"
+        f"Party size: {party_size}\n"
+        + (f"\nManage reservation: {manage_url}\n" if manage_url else "")
+        + f"\n{hotel_name} · {hotel_address} · {hotel_phone}\n"
+    )
+
+    now = datetime.now(UTC)
+    smtp_ready = is_smtp_configured()
+    event_doc = {
+        "booking_id": str(table_booking.get("_id") or ""),
+        "booking_code": code,
+        "type": email_type,
+        "status": "queued" if smtp_ready else "failed",
+        "error": None if smtp_ready else "email not sent (SMTP not configured)",
+        "recipient_masked": mask_email(to_email),
+        "subject": subject,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["email_events"].insert_one(event_doc)
+    if not smtp_ready:
+        return "not_configured"
+
+    asyncio.create_task(
+        _deliver_booking_email_with_retries(
+            hotel_id=tdb.hotel_id,
+            event_id=res.inserted_id,
+            to_email=to_email,
+            from_name=hotel_name,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            ics_bytes=None,
+        )
+    )
+    return "queued"

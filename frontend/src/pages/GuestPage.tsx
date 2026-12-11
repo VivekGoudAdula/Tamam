@@ -19,11 +19,28 @@ interface ChatTaskChip {
   title: string;
 }
 
+interface TableProposalCard {
+  card_id?: string;
+  type: "table_proposal";
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  date: string;
+  weekday: string;
+  time: string;
+  party_size: number;
+  seats_left: number;
+  approval_needed: boolean;
+  confirmation_mode: string;
+  cancel_cutoff_hours: number;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   tasks_created: ChatTaskChip[];
+  table_cards?: TableProposalCard[];
   channel?: string;
   created_at: string;
 }
@@ -31,6 +48,7 @@ interface ChatMessage {
 interface ChatPostResponse {
   reply: string;
   tasks_created: TaskItem[];
+  table_cards?: TableProposalCard[];
 }
 
 type ReplyLanguage = "en" | "ar" | "hi" | "ru";
@@ -98,6 +116,8 @@ export function GuestPage() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [requests, setRequests] = useState<TaskItem[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [reservingCardId, setReservingCardId] = useState<string | null>(null);
+  const [reservedCardIds, setReservedCardIds] = useState<Record<string, string>>({});
   const [stayInfo, setStayInfo] = useState<{
     stay_status: string;
     booking_code: string;
@@ -238,6 +258,7 @@ export function GuestPage() {
         role: "assistant",
         content: res.reply,
         tasks_created: res.tasks_created.map((t) => ({ id: t.id, title: t.title })),
+        table_cards: res.table_cards || [],
         created_at: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
@@ -252,6 +273,31 @@ export function GuestPage() {
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await sendMessageText(input);
+  }
+
+  async function handleReserveTableCard(card: TableProposalCard) {
+    const cid = card.card_id || `${card.restaurant_id}-${card.date}-${card.time}`;
+    if (reservingCardId || reservedCardIds[cid]) return;
+    setReservingCardId(cid);
+    setChatError(null);
+    try {
+      const booked = await apiRequest<{ code: string; status: string }>("/guest/table-bookings", {
+        method: "POST",
+        body: JSON.stringify({
+          restaurant_id: card.restaurant_id,
+          date: card.date,
+          time: card.time,
+          party_size: card.party_size,
+          notes: "",
+        }),
+      });
+      setReservedCardIds((prev) => ({ ...prev, [cid]: `${booked.code} (${booked.status})` }));
+      await loadChat();
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not reserve table");
+    } finally {
+      setReservingCardId(null);
+    }
   }
 
   return (
@@ -447,6 +493,46 @@ export function GuestPage() {
                                 <span>{chip.title}</span>
                               </span>
                             ))}
+                          </div>
+                        )}
+
+                        {!isUser && msg.table_cards && msg.table_cards.length > 0 && (
+                          <div className="mt-2.5 space-y-2 border-t border-line pt-2">
+                            {msg.table_cards.map((tc, idx) => {
+                              const cid = tc.card_id || `${tc.restaurant_id}-${tc.date}-${tc.time}-${idx}`;
+                              const bookedLabel = reservedCardIds[cid];
+                              return (
+                                <div
+                                  key={cid}
+                                  className="rounded-xl border border-gold-500/50 bg-sand/70 p-3 text-xs text-navy-950"
+                                >
+                                  <div className="font-display text-base font-semibold">
+                                    {tc.restaurant_name}
+                                  </div>
+                                  <div className="mt-0.5 text-muted">
+                                    {tc.weekday} {tc.date} · {tc.time} · {tc.party_size} guests
+                                  </div>
+                                  <div className="mt-1 text-[11px] font-medium text-gold-700">
+                                    {tc.confirmation_mode}
+                                  </div>
+                                  {bookedLabel ? (
+                                    <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-success">
+                                      <CheckCircle2 className="h-3.5 w-3.5" /> Reserved: {bookedLabel}
+                                    </div>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="mt-2 w-full"
+                                      disabled={reservingCardId === cid}
+                                      onClick={() => void handleReserveTableCard(tc)}
+                                    >
+                                      {reservingCardId === cid ? "Reserving..." : "Reserve"}
+                                    </Button>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
