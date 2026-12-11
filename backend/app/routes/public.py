@@ -179,6 +179,64 @@ async def poll_booking_payment_status(token: str, request: Request) -> dict[str,
     return await get_public_payment_status(raw_db, token)
 
 
+@router.post("/bookings/{token}/email-link")
+async def email_booking_payment_link(token: str, request: Request) -> dict[str, str]:
+    """Send the booking/payment link to the email entered on the hold."""
+    from app.booking_service import _resolve_booking_by_token, dispatch_booking_email
+    from app.config import get_settings
+
+    ip = _client_ip(request)
+    check_rate_limit(f"email_link:ip:{ip}", limit=5, window_seconds=300)
+    check_rate_limit(f"email_link:tok:{token}", limit=3, window_seconds=300)
+    raw_db = db_manager.get_database()
+    doc, tdb, hotel = await _resolve_booking_by_token(raw_db, token)
+    base = get_settings().app_base_url.strip().rstrip("/") or "http://localhost:5173"
+    pay_url = f"{base}/bookings/{token}"
+    delivery = await dispatch_booking_email(
+        tdb,
+        hotel["id"],
+        doc,
+        email_type="payment_link",
+        include_ics=False,
+    )
+    return {"status": delivery, "link": pay_url}
+
+
+@router.get("/hotels/{slug}/concierge/session/{session_id}/booking")
+async def poll_concierge_session_booking(
+    slug: str, session_id: str, request: Request
+) -> dict[str, Any]:
+    """Return live hold/payment/confirmation status bound to a concierge session (no LLM)."""
+    from app.booking_service import _serialize_booking, expire_stale_holds
+
+    ip = _client_ip(request)
+    check_rate_limit(f"concierge_poll:ip:{ip}", limit=60, window_seconds=60)
+    raw_db = db_manager.get_database()
+    _, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    await expire_stale_holds(tdb)
+    doc = await tdb["bookings"].find_one(
+        {"concierge_session_id": session_id.strip()},
+        sort=[("created_at", -1)],
+    )
+    if doc is None:
+        return {"found": False, "booking": None, "payment": None}
+    payment_doc = await tdb["payments"].find_one(
+        {"booking_id": str(doc["_id"])}, sort=[("created_at", -1)]
+    )
+    if payment_doc and payment_doc.get("status") in ("created", "pending"):
+        from app.payment_service import sync_payment_from_provider
+
+        payment_doc = await sync_payment_from_provider(tdb, doc, payment_doc)
+        doc = await tdb["bookings"].find_one({"_id": doc["_id"]}) or doc
+    from app.payment_service import serialize_payment
+
+    return {
+        "found": True,
+        "booking": _serialize_booking(doc, mask_contact=True),
+        "payment": serialize_payment(payment_doc, mask_provider_ref=True) if payment_doc else None,
+    }
+
+
 @router.post("/bookings/{token}/cancel")
 async def cancel_booking_by_token(
     token: str, payload: PublicBookingCancelRequest | None = None

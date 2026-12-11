@@ -503,6 +503,9 @@ class PublicHoldCreateRequest(BaseModel):
     consent: Literal[True]
     website: str = Field(default="", max_length=200)
     language: Literal["en", "ar", "hi", "ru"] = "en"
+    source: Literal["web", "concierge"] = "web"
+    concierge_session_id: str | None = Field(default=None, max_length=80)
+    preferences: dict[str, bool] = Field(default_factory=dict)
 
 
 class PublicBookingCancelRequest(BaseModel):

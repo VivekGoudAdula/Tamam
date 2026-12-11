@@ -173,6 +173,10 @@ def _serialize_booking(doc: dict[str, Any], *, mask_contact: bool = False) -> di
         "would_be_late_cancellation": is_late,
         "payment_status": doc.get("payment_status"),
         "payment_method": doc.get("payment_method"),
+        "source": doc.get("source", "web"),
+        "concierge_session_id": doc.get("concierge_session_id"),
+        "preferences": doc.get("preferences") or {},
+        "preference_results": doc.get("preference_results") or {},
         "created_at": _utc_iso(doc.get("created_at")),
     }
 
@@ -464,6 +468,53 @@ async def search_availability(
 # ── Hold, Confirm, Cancel ───────────────────────────────────────────────────
 
 
+async def evaluate_room_preferences(
+    tdb: TenantDatabase,
+    free_numbers: list[str],
+    preferences: dict[str, Any] | None,
+    *,
+    session: Any = None,
+) -> tuple[str, dict[str, str]]:
+    """Pick the best-matching free room for requested preferences and report what can be honored."""
+    prefs = {k: bool(v) for k, v in (preferences or {}).items() if k in ("high_floor", "connecting", "accessible") and v}
+    if not free_numbers:
+        return "", {}
+    room_docs = await tdb["rooms"].find(
+        {"number": {"$in": free_numbers}}, session=session
+    ).to_list(length=500)
+    by_num = {str(r.get("number")): r for r in room_docs}
+
+    def _score(num: str) -> tuple[int, dict[str, str]]:
+        rm = by_num.get(num) or {}
+        floor = int(rm.get("floor") or 1)
+        has_conn = bool((rm.get("connecting_room") or "").strip())
+        is_acc = bool(rm.get("accessible", False) or floor <= 1)
+        score = 0
+        res: dict[str, str] = {}
+        if prefs.get("high_floor"):
+            ok = floor >= 3
+            score += 1 if ok else 0
+            res["high_floor"] = "honored" if ok else "unmet"
+        if prefs.get("connecting"):
+            score += 1 if has_conn else 0
+            res["connecting"] = "honored" if has_conn else "unmet"
+        if prefs.get("accessible"):
+            score += 1 if is_acc else 0
+            res["accessible"] = "honored" if is_acc else "unmet"
+        return score, res
+
+    best_num = free_numbers[0]
+    best_score = -1
+    best_res: dict[str, str] = {}
+    for num in free_numbers:
+        sc, res = _score(num)
+        if sc > best_score:
+            best_score = sc
+            best_num = num
+            best_res = res
+    return best_num, best_res
+
+
 async def create_booking_hold(
     raw_db: AsyncDatabase,
     tdb: TenantDatabase,
@@ -521,6 +572,21 @@ async def create_booking_hold(
             detail="Maximum active holds reached from this network.",
         )
 
+    concierge_session_id = (payload.get("concierge_session_id") or "").strip() or None
+    if concierge_session_id:
+        sess_holds = await tdb["bookings"].count_documents(
+            {
+                "status": "held",
+                "hold_expires_at": {"$gt": now},
+                "concierge_session_id": concierge_session_id,
+            }
+        )
+        if sess_holds >= 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="You already have an active hold in this chat session.",
+            )
+
     room_type_name = str(payload["room_type"]).strip()
     rt_doc = await tdb["room_types"].find_one({"name": room_type_name})
     if rt_doc is None:
@@ -573,13 +639,19 @@ async def create_booking_hold(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Sorry, this room type is sold out for the selected dates.",
             )
-        picked_room = free_rooms[0]
+        picked_room, pref_results = await evaluate_room_preferences(
+            tdb, free_rooms, payload.get("preferences"), session=session
+        )
         doc = {
             "code": code,
             "token_hash": token_hash,
             "manage_token_hash": manage_token_hash,
             "manage_token_enc": manage_token_enc,
             "guest_language": str(payload.get("language") or "en"),
+            "source": "concierge" if payload.get("source") == "concierge" else "web",
+            "concierge_session_id": concierge_session_id,
+            "preferences": {k: bool(v) for k, v in (payload.get("preferences") or {}).items() if v},
+            "preference_results": pref_results,
             "status": "held",
             "room_type": room_type_name,
             "room_number": picked_room,
@@ -1114,6 +1186,7 @@ async def list_manager_bookings(
     code: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    source: str | None = None,
 ) -> list[dict[str, Any]]:
     await expire_stale_holds(tdb)
     filt: dict[str, Any] = {}
@@ -1121,6 +1194,11 @@ async def list_manager_bookings(
         filt["status"] = status_filter
     if room_type:
         filt["room_type"] = room_type
+    if source in ("web", "concierge"):
+        if source == "web":
+            filt["$or"] = [{"source": "web"}, {"source": {"$exists": False}}]
+        else:
+            filt["source"] = "concierge"
     if code:
         filt["code"] = {"$regex": code.strip(), "$options": "i"}
     if date_from:

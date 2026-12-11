@@ -1,10 +1,47 @@
-import { MessageSquare, Send, Sparkles, X } from "lucide-react";
+import { CheckCircle2, Clock, CreditCard, Mail, MessageSquare, Send, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
 import { API_URL } from "../../lib/api";
+
+interface ProposalCard {
+  room_type: string;
+  photo_id: string | null;
+  check_in: string;
+  check_out: string;
+  check_in_display: string;
+  check_out_display: string;
+  nights: number;
+  adults: number;
+  children: number;
+  currency: string;
+  nightly_rate: number;
+  subtotal: number;
+  tax_lines: { name: string; percent: number; amount: number }[];
+  per_night_fee: { name: string; total_amount: number } | null;
+  total: number;
+  policy_text: string;
+  preferences: Record<string, boolean>;
+  preference_results: Record<string, string>;
+}
+
+interface SessionBookingState {
+  id: string;
+  code: string;
+  status: "held" | "confirmed" | "cancelled" | "expired";
+  payment_status?: string | null;
+  room_type: string;
+  check_in: string;
+  check_out: string;
+  nights: number;
+  hold_expires_at: string | null;
+  preference_results?: Record<string, string>;
+  price_snapshot?: { currency?: string; total?: number };
+}
 
 interface ChatTurn {
   role: "visitor" | "assistant";
   content: string;
+  cards?: ProposalCard[];
   showLeadForm?: boolean;
 }
 
@@ -30,25 +67,25 @@ const SUGGESTED_QUESTIONS: Record<ConciergeLang, string[]> = {
     "What time is breakfast?",
     "What room types do you have?",
     "Tell me about your restaurants",
-    "Can I book a room?",
+    "Help me book a room",
   ],
   ar: [
     "ما هو وقت الإفطار؟",
     "ما هي أنواع الغرف المتوفرة؟",
     "أخبرني عن المطاعم",
-    "هل يمكنني حجز غرفة؟",
+    "ساعدني في حجز غرفة",
   ],
   hi: [
     "नाश्ते का समय क्या है?",
     "आपके पास कौन से रूम उपलब्ध हैं?",
     "रेस्तरां के बारे में बताएं",
-    "क्या मैं कमरा बुक कर सकता हूँ?",
+    "कमरा बुक करने में मदद करें",
   ],
   ru: [
     "Во сколько подается завтрак?",
     "Какие типы номеров доступны?",
     "Расскажите о ресторанах",
-    "Могу ли я забронировать номер?",
+    "Помогите забронировать номер",
   ],
 };
 
@@ -72,8 +109,15 @@ function getOrCreateSessionId(slug: string): string {
   return created;
 }
 
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 /**
- * Floating "Ask Tamam" read-only AI concierge widget for /h/:slug.
+ * Floating "Ask Tamam" concierge widget with read-only booking proposals and inline hold/pay flow.
  */
 export function AskTamamWidget({
   slug,
@@ -81,6 +125,7 @@ export function AskTamamWidget({
   languages,
   onOpenLeadForm,
 }: AskTamamWidgetProps) {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [language, setLanguage] = useState<ConciergeLang>(() => detectBrowserLanguage(languages));
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -89,9 +134,61 @@ export function AskTamamWidget({
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // Inline details form state
+  const [activeProposal, setActiveProposal] = useState<ProposalCard | null>(null);
+  const [guestName, setGuestName] = useState("");
+  const [guestEmail, setGuestEmail] = useState("");
+  const [guestPhone, setGuestPhone] = useState("");
+  const [arrivalTime, setArrivalTime] = useState("");
+  const [specialRequests, setSpecialRequests] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [website, setWebsite] = useState("");
+  const [submittingHold, setSubmittingHold] = useState(false);
+  const [holdError, setHoldError] = useState<string | null>(null);
+
+  // Active session hold state
+  const [bookingToken, setBookingToken] = useState<string | null>(() =>
+    window.sessionStorage.getItem(`tamam_concierge_tok_${slug}`),
+  );
+  const [sessionBooking, setSessionBooking] = useState<SessionBookingState | null>(null);
+  const [emailLinkMsg, setEmailLinkMsg] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [turns, typing, open]);
+  }, [turns, typing, open, activeProposal, sessionBooking]);
+
+  useEffect(() => {
+    if (!open || !sessionBooking) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [open, sessionBooking]);
+
+  useEffect(() => {
+    if (!open) return;
+    const sessionId = getOrCreateSessionId(slug);
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `${API_URL}/public/hotels/${encodeURIComponent(slug)}/concierge/session/${encodeURIComponent(sessionId)}/booking`,
+        );
+        if (!res.ok || !active) return;
+        const body = (await res.json()) as { found?: boolean; booking?: SessionBookingState | null };
+        if (body.found && body.booking) {
+          setSessionBooking(body.booking);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [open, slug]);
 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
@@ -117,6 +214,7 @@ export function AskTamamWidget({
       }
       const data = (await res.json()) as {
         reply: string;
+        cards?: ProposalCard[];
         show_lead_form?: boolean;
         budget_exhausted?: boolean;
       };
@@ -125,6 +223,7 @@ export function AskTamamWidget({
         {
           role: "assistant",
           content: data.reply,
+          cards: Array.isArray(data.cards) ? data.cards : [],
           showLeadForm: Boolean(data.show_lead_form || data.budget_exhausted),
         },
       ]);
@@ -140,13 +239,91 @@ export function AskTamamWidget({
     void sendMessage(input);
   }
 
+  async function submitHoldForm(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProposal) return;
+    if (!consent) {
+      setHoldError("Please accept the cancellation policy.");
+      return;
+    }
+    setSubmittingHold(true);
+    setHoldError(null);
+    try {
+      const sessionId = getOrCreateSessionId(slug);
+      const res = await fetch(`${API_URL}/public/hotels/${encodeURIComponent(slug)}/holds`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          room_type: activeProposal.room_type,
+          check_in: activeProposal.check_in,
+          check_out: activeProposal.check_out,
+          adults: activeProposal.adults,
+          children: activeProposal.children,
+          name: guestName.trim(),
+          email: guestEmail.trim(),
+          phone: guestPhone.trim(),
+          arrival_time: arrivalTime.trim() || null,
+          special_requests: specialRequests.trim(),
+          consent: true,
+          website,
+          language,
+          source: "concierge",
+          concierge_session_id: sessionId,
+          preferences: activeProposal.preferences,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(body.detail || `Unable to hold room (${res.status})`);
+      }
+      const data = (await res.json()) as {
+        booking: SessionBookingState;
+        booking_token: string;
+      };
+      window.sessionStorage.setItem(`tamam_concierge_tok_${slug}`, data.booking_token);
+      setBookingToken(data.booking_token);
+      setSessionBooking(data.booking);
+      setActiveProposal(null);
+    } catch (err) {
+      setHoldError(err instanceof Error ? err.message : "Unable to place hold");
+    } finally {
+      setSubmittingHold(false);
+    }
+  }
+
+  async function handleEmailLink() {
+    if (!bookingToken) return;
+    setEmailLinkMsg(null);
+    try {
+      const res = await fetch(
+        `${API_URL}/public/bookings/${encodeURIComponent(bookingToken)}/email-link`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(body.detail || "Unable to send email");
+      }
+      setEmailLinkMsg("Payment link emailed.");
+    } catch (err) {
+      setEmailLinkMsg(err instanceof Error ? err.message : "Unable to email link");
+    }
+  }
+
+  const holdExpiresMs = sessionBooking?.hold_expires_at
+    ? new Date(sessionBooking.hold_expires_at).getTime()
+    : 0;
+  const remainingMs = Math.max(0, holdExpiresMs - nowMs);
+  const holdExpired =
+    sessionBooking?.status === "expired" ||
+    (sessionBooking?.status === "held" && holdExpiresMs > 0 && remainingMs === 0);
+
   return (
     <div className="fixed bottom-5 right-5 z-40">
       {open ? (
         <div
           role="dialog"
           aria-label="Ask Tamam AI assistant"
-          className="flex h-[min(78vh,540px)] w-[min(calc(100vw-2rem),390px)] flex-col overflow-hidden rounded-2xl border border-gold-500/40 bg-navy-900 text-ivory shadow-royal-lg"
+          className="flex h-[min(82vh,600px)] w-[min(calc(100vw-2rem),400px)] flex-col overflow-hidden rounded-2xl border border-gold-500/40 bg-navy-900 text-ivory shadow-royal-lg"
         >
           <div className="flex items-center justify-between gap-2 border-b border-gold-500/20 bg-navy-950 px-4 py-3">
             <div className="flex items-center gap-2">
@@ -190,7 +367,7 @@ export function AskTamamWidget({
               <div className="space-y-3">
                 <p className="text-xs leading-relaxed text-slate-300">
                   Hello! I&apos;m Tamam, the AI assistant for {hotelName}. Ask about rooms, dining,
-                  facilities, or tap Contact the team anytime.
+                  availability, or let me help prepare a room hold.
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {SUGGESTED_QUESTIONS[language].map((q) => (
@@ -224,6 +401,95 @@ export function AskTamamWidget({
                 >
                   {turn.content}
                 </div>
+
+                {turn.cards?.map((card, cIdx) => (
+                  <div
+                    key={cIdx}
+                    className="mt-2 w-full overflow-hidden rounded-xl border border-gold-500/35 bg-navy-950 text-xs"
+                  >
+                    {card.photo_id && (
+                      <img
+                        src={`${API_URL}/public/photos/${encodeURIComponent(card.photo_id)}?size=thumb`}
+                        alt={card.room_type}
+                        className="h-28 w-full object-cover"
+                      />
+                    )}
+                    <div className="space-y-2 p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-display text-base font-semibold text-ivory">
+                            {card.room_type}
+                          </div>
+                          <div className="text-[11px] text-gold-300">
+                            {card.check_in_display} to {card.check_out_display}, {card.nights}{" "}
+                            {card.nights === 1 ? "night" : "nights"}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-semibold text-gold-300">
+                          {card.currency} {card.total.toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="space-y-0.5 border-t border-gold-500/15 pt-1.5 text-[11px] text-slate-300">
+                        <div className="flex justify-between">
+                          <span>Subtotal</span>
+                          <span className="font-mono">
+                            {card.currency} {card.subtotal.toLocaleString()}
+                          </span>
+                        </div>
+                        {card.tax_lines.map((t) => (
+                          <div key={t.name} className="flex justify-between text-slate-400">
+                            <span>
+                              {t.name} ({t.percent}%)
+                            </span>
+                            <span className="font-mono">
+                              {card.currency} {t.amount.toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                        {card.per_night_fee && (
+                          <div className="flex justify-between text-slate-400">
+                            <span>{card.per_night_fee.name}</span>
+                            <span className="font-mono">
+                              {card.currency} {card.per_night_fee.total_amount.toLocaleString()}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {Object.keys(card.preference_results || {}).length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {Object.entries(card.preference_results).map(([k, v]) => (
+                            <span
+                              key={k}
+                              className={`rounded-full px-2 py-0.5 text-[10px] ${
+                                v === "honored"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-amber-500/15 text-amber-300"
+                              }`}
+                            >
+                              {k.replace("_", " ")}: {v}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="text-[10px] text-slate-400">{card.policy_text}</p>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveProposal(card);
+                          setHoldError(null);
+                        }}
+                        className="w-full rounded-full bg-gold-500 py-2 text-xs font-semibold text-navy-950 transition hover:bg-gold-400"
+                      >
+                        Hold and pay
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
                 {turn.showLeadForm && (
                   <button
                     type="button"
@@ -235,6 +501,165 @@ export function AskTamamWidget({
                 )}
               </div>
             ))}
+
+            {/* Inline Guest Details Form (never sent to LLM) */}
+            {activeProposal && (
+              <form
+                onSubmit={(e) => void submitHoldForm(e)}
+                className="space-y-2.5 rounded-xl border border-gold-500/45 bg-navy-950 p-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-gold-300">
+                    Hold {activeProposal.room_type}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveProposal(null)}
+                    className="text-slate-400 hover:text-ivory"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="Full name *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="email"
+                  required
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                  placeholder="Email *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="tel"
+                  required
+                  minLength={5}
+                  value={guestPhone}
+                  onChange={(e) => setGuestPhone(e.target.value)}
+                  placeholder="Phone *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="text"
+                  value={arrivalTime}
+                  onChange={(e) => setArrivalTime(e.target.value)}
+                  placeholder="Arrival time (optional)"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="text"
+                  value={specialRequests}
+                  onChange={(e) => setSpecialRequests(e.target.value)}
+                  placeholder="Special requests (optional)"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  className="hidden"
+                />
+                <label className="flex items-start gap-2 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(e) => setConsent(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-gold-500"
+                  />
+                  <span>I accept the cancellation policy and consent to hold this room.</span>
+                </label>
+                {holdError && <p className="text-[11px] text-rose-300">{holdError}</p>}
+                <button
+                  type="submit"
+                  disabled={submittingHold}
+                  className="w-full rounded-full bg-gold-500 py-2 text-xs font-semibold text-navy-950"
+                >
+                  {submittingHold ? "Holding room..." : "Confirm hold & continue to pay"}
+                </button>
+              </form>
+            )}
+
+            {/* Live Session Hold / Payment Status Card */}
+            {sessionBooking && (
+              <div className="space-y-2 rounded-xl border border-gold-500/45 bg-navy-950 p-3 text-xs">
+                {sessionBooking.status === "confirmed" ? (
+                  <div className="flex items-start gap-2 text-emerald-300">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <div className="font-semibold">
+                        Payment received, booking confirmed — check your email
+                      </div>
+                      <div className="text-[11px] text-slate-300">
+                        Code: {sessionBooking.code} · {sessionBooking.room_type}
+                      </div>
+                    </div>
+                  </div>
+                ) : holdExpired ? (
+                  <div className="space-y-2">
+                    <div className="font-semibold text-amber-300">Your hold ended</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionBooking(null);
+                        setBookingToken(null);
+                        window.sessionStorage.removeItem(`tamam_concierge_tok_${slug}`);
+                      }}
+                      className="rounded-full border border-gold-500 px-3 py-1 text-[11px] text-gold-300"
+                    >
+                      Search again
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-ivory">
+                        <Clock className="h-3.5 w-3.5 text-gold-300" />
+                        Hold {sessionBooking.code}
+                      </span>
+                      <span className="font-mono font-bold text-gold-300">
+                        {formatCountdown(remainingMs)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {bookingToken && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(`/bookings/${encodeURIComponent(bookingToken)}`)
+                            }
+                            className="inline-flex items-center gap-1 rounded-full bg-gold-500 px-3 py-1.5 text-[11px] font-semibold text-navy-950"
+                          >
+                            <CreditCard className="h-3 w-3" />
+                            <span>Pay now</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleEmailLink()}
+                            className="inline-flex items-center gap-1 rounded-full border border-gold-500/40 px-3 py-1.5 text-[11px] text-gold-300"
+                          >
+                            <Mail className="h-3 w-3" />
+                            <span>Email me this link</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {emailLinkMsg && (
+                      <div className="text-[11px] text-emerald-300">{emailLinkMsg}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {typing && (
               <div className="flex items-center gap-1.5 text-xs text-gold-300">

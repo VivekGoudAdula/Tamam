@@ -35,6 +35,7 @@ interface BookingRow {
   late_cancellation: boolean;
   payment_method?: string | null;
   payment_status?: string | null;
+  source?: "web" | "concierge";
   created_at: string | null;
 }
 
@@ -71,6 +72,7 @@ export function BookingsTab() {
   const [roomTypeFilter, setRoomTypeFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<"" | "web" | "concierge">("");
   const [rows, setRows] = useState<BookingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +92,7 @@ export function BookingsTab() {
       if (roomTypeFilter.trim()) params.set("room_type", roomTypeFilter.trim());
       if (dateFrom) params.set("date_from", dateFrom);
       if (dateTo) params.set("date_to", dateTo);
+      if (sourceFilter) params.set("source", sourceFilter);
       const res = await apiRequest<BookingRow[]>(`/manager/bookings?${params.toString()}`);
       setRows(res);
     } catch (err) {
@@ -97,7 +100,7 @@ export function BookingsTab() {
     } finally {
       setLoading(false);
     }
-  }, [statusTab, codeFilter, roomTypeFilter, dateFrom, dateTo]);
+  }, [statusTab, codeFilter, roomTypeFilter, dateFrom, dateTo, sourceFilter]);
 
   useEffect(() => {
     void load();
@@ -196,7 +199,7 @@ export function BookingsTab() {
       </div>
 
       <Card className="p-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Input
             label="Booking code"
             value={codeFilter}
@@ -221,6 +224,18 @@ export function BookingsTab() {
             value={dateTo}
             onChange={(e) => setDateTo(e.target.value)}
           />
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-navy-950">Source</label>
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as "" | "web" | "concierge")}
+              className="w-full rounded-xl border border-navy-950/15 bg-white px-3 py-2.5 text-sm text-navy-950 focus:border-gold-500 focus:outline-none"
+            >
+              <option value="">All sources</option>
+              <option value="web">Web</option>
+              <option value="concierge">Concierge</option>
+            </select>
+          </div>
         </div>
       </Card>
 
@@ -273,6 +288,7 @@ export function BookingsTab() {
                   <td className="px-3 py-2.5">
                     <div className="flex flex-wrap gap-1">
                       <Badge tone={STATUS_TONE[b.status]}>{b.status}</Badge>
+                      {b.source === "concierge" && <Badge tone="gold">concierge</Badge>}
                       {b.payment_method === "pay_at_hotel" && (
                         <Badge tone="neutral">Pay at hotel (legacy)</Badge>
                       )}

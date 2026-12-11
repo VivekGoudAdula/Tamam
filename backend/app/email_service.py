@@ -291,6 +291,13 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
             "manage_btn": "Manage booking",
             "stay_btn": "Your stay",
         },
+        "payment_link": {
+            "subject": "{hotel} — Complete Your Room Hold ({code})",
+            "heading": "Your room hold payment link",
+            "intro": "Hi {name}, your room is held at {hotel}. Complete payment using the link below before your hold expires.",
+            "manage_btn": "Complete payment",
+            "stay_btn": "Your stay",
+        },
     },
     "ar": {
         "booking_confirmed": {
@@ -319,6 +326,13 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
             "heading": "نتطلع للترحيب بك غداً",
             "intro": "موعد تسجيل الوصول في {hotel} هو {check_in}. استخدم رابط إقامتك للتواصل مع الكونسيرج قبل الوصول.",
             "manage_btn": "إدارة الحجز",
+            "stay_btn": "إقامتك",
+        },
+        "payment_link": {
+            "subject": "{hotel} — إكمال دفع حجز الغرفة ({code})",
+            "heading": "رابط الدفع لحجز غرفتك",
+            "intro": "مرحباً {name}، تم حجز غرفتك مؤقتاً في {hotel}. يرجى إتمام الدفع قبل انتهاء المهلة.",
+            "manage_btn": "إتمام الدفع",
             "stay_btn": "إقامتك",
         },
     },
@@ -351,6 +365,13 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
             "manage_btn": "बुकिंग प्रबंधित करें",
             "stay_btn": "आपका स्टे",
         },
+        "payment_link": {
+            "subject": "{hotel} — रूम होल्ड भुगतान पूरा करें ({code})",
+            "heading": "आपके रूम होल्ड का भुगतान लिंक",
+            "intro": "नमस्ते {name}, {hotel} में आपका कमरा अस्थायी रूप से रोका गया है। होल्ड समाप्त होने से पहले नीचे दिए गए लिंक से भुगतान पूरा करें।",
+            "manage_btn": "भुगतान पूरा करें",
+            "stay_btn": "आपका स्टे",
+        },
     },
     "ru": {
         "booking_confirmed": {
@@ -379,6 +400,13 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
             "heading": "Ждём вас завтра",
             "intro": "Ваш заезд в {hotel} состоится {check_in}. Откройте раздел «Ваше проживание», чтобы написать консьержу до приезда.",
             "manage_btn": "Управление бронью",
+            "stay_btn": "Ваше проживание",
+        },
+        "payment_link": {
+            "subject": "{hotel} — Завершите оплату бронирования ({code})",
+            "heading": "Ссылка на оплату удержанного номера",
+            "intro": "Здравствуйте, {name}. Ваш номер в {hotel} удержан. Пожалуйста, завершите оплату по ссылке ниже до истечения времени удержания.",
+            "manage_btn": "Перейти к оплате",
             "stay_btn": "Ваше проживание",
         },
     },

@@ -3,7 +3,7 @@
 import io
 import time
 from collections import defaultdict, deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bson import ObjectId
@@ -405,13 +405,41 @@ async def get_hotel_daily_ai_usage(raw_db: AsyncDatabase, hotel_id: str) -> tupl
 
 
 async def get_manager_concierge_overview(
-    raw_db: AsyncDatabase, db: TenantDatabase
+    raw_db: AsyncDatabase, db: TenantDatabase, *, days: int = 7
 ) -> dict[str, Any]:
-    """Return read-only concierge conversations and today's LLM usage vs daily budget."""
+    """Return read-only concierge conversations, today's AI usage, and 7/30-day assisted booking funnel."""
     today_calls, daily_budget = await get_hotel_daily_ai_usage(raw_db, db.hotel_id)
     sessions = await db["concierge_sessions"].find(
         {}, sort=[("updated_at", -1)]
     ).to_list(length=50)
+
+    since = datetime.now(UTC) - timedelta(days=days)
+    period_sessions = await db["concierge_sessions"].find(
+        {"created_at": {"$gte": since}}
+    ).to_list(length=1000)
+    conversations_count = len(period_sessions)
+    proposals_count = sum(1 for s in period_sessions if int(s.get("proposals_count") or 0) > 0)
+
+    concierge_bookings = await db["bookings"].find(
+        {"source": "concierge", "created_at": {"$gte": since}}
+    ).to_list(length=1000)
+    holds_count = len(concierge_bookings)
+    paid_bookings = [b for b in concierge_bookings if b.get("payment_status") == "paid"]
+    paid_count = len(paid_bookings)
+    assisted_revenue = round(
+        sum(float((b.get("price_snapshot") or {}).get("total") or 0.0) for b in paid_bookings),
+        2,
+    )
+    profile = await get_hotel_profile(db, db.hotel_id)
+    currency = str(profile.get("currency") or "AED")
+    conversion_rate = round((paid_count / conversations_count) * 100.0, 1) if conversations_count else 0.0
+
+    dropoffs = [
+        ("Conversation → Proposal", max(0, conversations_count - proposals_count)),
+        ("Proposal → Hold", max(0, proposals_count - holds_count)),
+        ("Hold → Paid", max(0, holds_count - paid_count)),
+    ]
+    top_dropoff = max(dropoffs, key=lambda x: x[1])[0] if conversations_count > 0 else "—"
 
     items: list[dict[str, Any]] = []
     for sess in sessions:
@@ -423,6 +451,7 @@ async def get_manager_concierge_overview(
             {
                 "role": m.get("role", "visitor"),
                 "content": m.get("content", ""),
+                "error_type": m.get("error_type"),
                 "created_at": m["created_at"].isoformat() if isinstance(m.get("created_at"), datetime) else None,
             }
             for m in msgs
@@ -431,6 +460,7 @@ async def get_manager_concierge_overview(
             {
                 "session_id": sid,
                 "language": sess.get("language", "en"),
+                "last_error_type": sess.get("last_error_type"),
                 "message_count": len(serialized_msgs),
                 "preview": serialized_msgs[-1]["content"][:120] if serialized_msgs else "",
                 "updated_at": sess["updated_at"].isoformat() if isinstance(sess.get("updated_at"), datetime) else None,
@@ -441,6 +471,17 @@ async def get_manager_concierge_overview(
     return {
         "today_calls": today_calls,
         "daily_budget": daily_budget,
+        "funnel": {
+            "days": days,
+            "conversations": conversations_count,
+            "proposals": proposals_count,
+            "holds": holds_count,
+            "paid": paid_count,
+            "conversion_rate": conversion_rate,
+            "top_dropoff": top_dropoff,
+            "assisted_revenue": assisted_revenue,
+            "currency": currency,
+        },
         "sessions": items,
     }
 
