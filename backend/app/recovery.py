@@ -631,6 +631,34 @@ async def run_recovery_tick(db: TenantDatabase) -> None:
 _last_slot_regen_date: dict[str, str] = {}
 
 
+async def _process_pre_arrival_reminders(db: TenantDatabase) -> None:
+    """Queue 24h pre-arrival reminder emails once for confirmed paid bookings."""
+    from app.booking_service import dispatch_booking_email
+
+    now = datetime.now(UTC)
+    horizon = now + timedelta(hours=24)
+    cursor = db["bookings"].find(
+        {
+            "status": "confirmed",
+            "payment_status": "paid",
+            "pre_arrival_sent_at": {"$exists": False},
+            "check_in": {"$gt": now, "$lte": horizon},
+        }
+    )
+    async for doc in cursor:
+        res = await db["bookings"].update_one(
+            {"_id": doc["_id"], "pre_arrival_sent_at": {"$exists": False}},
+            {"$set": {"pre_arrival_sent_at": now}},
+        )
+        if res.modified_count:
+            await dispatch_booking_email(
+                db,
+                db.hotel_id,
+                doc,
+                email_type="pre_arrival_reminder",
+            )
+
+
 async def recovery_worker_loop() -> None:
     """Background asyncio loop iterating over all active hotels every 10 seconds."""
     from app.hotel_setup_service import regenerate_all_restaurant_slots
@@ -647,6 +675,7 @@ async def recovery_worker_loop() -> None:
                     try:
                         hdb = tenant_db(raw_db, hid)
                         await expire_stale_holds(hdb)
+                        await _process_pre_arrival_reminders(hdb)
                         await run_recovery_tick(hdb)
                         if _last_slot_regen_date.get(hid) != today_key:
                             await regenerate_all_restaurant_slots(hdb, days=14)

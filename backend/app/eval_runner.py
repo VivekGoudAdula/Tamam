@@ -247,6 +247,10 @@ async def _run_single_scenario(
             elif stype == "concierge_chat":
                 msg = str(step.get("message") or "")
                 transcript.append({"role": "user", "content": msg})
+                fixed_today_str = (scenario.get("setup") or {}).get("fixed_today")
+                fixed_today_val = None
+                if isinstance(fixed_today_str, str) and fixed_today_str:
+                    fixed_today_val = datetime.strptime(fixed_today_str, "%Y-%m-%d").date()
                 res = await run_public_concierge(
                     db._db,
                     db,
@@ -255,6 +259,7 @@ async def _run_single_scenario(
                     message=msg,
                     language=reply_language,
                     persist_history=False,
+                    fixed_today=fixed_today_val,
                 )
                 final_reply = str(res.get("reply") or "")
                 transcript.append({"role": "assistant", "content": final_reply})

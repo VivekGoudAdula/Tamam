@@ -101,6 +101,8 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["payments"].create_index([("hotel_id", 1), ("booking_id", 1)])
     await db["payments"].create_index("link_id", unique=True)
     await db["payments"].create_index([("hotel_id", 1), ("created_at", -1)])
+    await db["email_events"].create_index([("hotel_id", 1), ("booking_id", 1), ("created_at", -1)])
+    await db["bookings"].create_index("manage_token_hash")
     await db["public_leads"].create_index([("hotel_id", 1), ("created_at", -1)])
     await db["public_leads"].create_index([("hotel_id", 1), ("status", 1)])
     await db["public_photos"].create_index([("hotel_id", 1), ("order", 1)])

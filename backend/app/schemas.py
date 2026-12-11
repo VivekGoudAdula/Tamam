@@ -483,6 +483,8 @@ class BookingSettingsUpdateRequest(BaseModel):
     max_days_ahead: int = Field(default=365, ge=1, le=730)
     max_adults: int = Field(default=6, ge=1, le=20)
     max_children: int = Field(default=4, ge=0, le=20)
+    late_cancellation_rule: Literal["no_refund", "first_night_retained", "percentage_retained"] = "no_refund"
+    late_cancellation_percent: float = Field(default=100.0, ge=0.0, le=100.0)
 
 
 class PublicHoldCreateRequest(BaseModel):
@@ -500,6 +502,7 @@ class PublicHoldCreateRequest(BaseModel):
     special_requests: str = Field(default="", max_length=1000)
     consent: Literal[True]
     website: str = Field(default="", max_length=200)
+    language: Literal["en", "ar", "hi", "ru"] = "en"
 
 
 class PublicBookingCancelRequest(BaseModel):
@@ -512,6 +515,7 @@ class ManagerBookingActionRequest(BaseModel):
     """Manager release-hold or cancel-booking payload with required reason."""
 
     reason: str = Field(min_length=2, max_length=500)
+    refund_choice: Literal["policy", "full", "none"] = "policy"
 
 
 class PaymentSettingsUpdateRequest(BaseModel):

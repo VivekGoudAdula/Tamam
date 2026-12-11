@@ -9,7 +9,9 @@ from app.booking_service import (
     get_manager_booking_detail,
     list_manager_bookings,
     manager_cancel_booking,
+    manager_regenerate_booking_links,
     manager_release_hold,
+    manager_resend_booking_confirmation,
     update_booking_settings,
 )
 from app.db import db_manager
@@ -216,12 +218,39 @@ async def release_hold(
 async def cancel_booking(
     booking_id: str, payload: ManagerBookingActionRequest, current_user: ManagerUser
 ) -> dict[str, Any]:
-    """Cancel a held or confirmed booking with required reason."""
+    """Cancel a held or confirmed booking with required reason and refund choice."""
     ensure_not_support_view(current_user)
     return await manager_cancel_booking(
         get_user_tenant_db(current_user),
         booking_id,
         reason=payload.reason,
+        actor_id=current_user.id,
+        refund_choice=payload.refund_choice,
+    )
+
+
+@router.post("/bookings/{booking_id}/resend-confirmation")
+async def resend_booking_confirmation(
+    booking_id: str, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Resend booking confirmation email to the guest."""
+    ensure_not_support_view(current_user)
+    return await manager_resend_booking_confirmation(
+        get_user_tenant_db(current_user),
+        booking_id,
+        actor_id=current_user.id,
+    )
+
+
+@router.post("/bookings/{booking_id}/regenerate-links")
+async def regenerate_booking_links(
+    booking_id: str, current_user: ManagerUser
+) -> dict[str, Any]:
+    """Regenerate /b/:token and /s/:token links, invalidating old ones."""
+    ensure_not_support_view(current_user)
+    return await manager_regenerate_booking_links(
+        get_user_tenant_db(current_user),
+        booking_id,
         actor_id=current_user.id,
     )
 

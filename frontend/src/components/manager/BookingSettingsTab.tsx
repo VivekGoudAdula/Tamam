@@ -19,6 +19,8 @@ interface BookingSettings {
   max_days_ahead: number;
   max_adults: number;
   max_children: number;
+  late_cancellation_rule: "no_refund" | "first_night_retained" | "percentage_retained";
+  late_cancellation_percent: number;
 }
 
 /**
@@ -36,6 +38,8 @@ export function BookingSettingsTab() {
     max_days_ahead: 365,
     max_adults: 6,
     max_children: 4,
+    late_cancellation_rule: "no_refund",
+    late_cancellation_percent: 100,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -160,6 +164,40 @@ export function BookingSettingsTab() {
                   onChange={(e) => setForm((p) => ({ ...p, max_children: Number(e.target.value) }))}
                 />
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-navy-950">
+                  Late cancellation rule
+                </label>
+                <select
+                  value={form.late_cancellation_rule}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      late_cancellation_rule: e.target.value as BookingSettings["late_cancellation_rule"],
+                    }))
+                  }
+                  className="w-full rounded-xl border border-navy-950/15 bg-white px-3 py-2.5 text-sm text-navy-950 focus:border-gold-500 focus:outline-none"
+                >
+                  <option value="no_refund">No refund</option>
+                  <option value="first_night_retained">First night retained</option>
+                  <option value="percentage_retained">Percentage retained</option>
+                </select>
+              </div>
+              {form.late_cancellation_rule === "percentage_retained" && (
+                <Input
+                  label="Percentage retained (%)"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={form.late_cancellation_percent}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      late_cancellation_percent: Number(e.target.value) || 0,
+                    }))
+                  }
+                />
+              )}
             </div>
           </Card>
 

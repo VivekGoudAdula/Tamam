@@ -57,7 +57,10 @@ AGENT_SYSTEM_PROMPT = """You are Tamam, the AI guest-request assistant for {hote
 Context about the current guest:
 - First name: {first_name}
 - Room number: {room}
-- Today's date (UTC): {today_date}
+- Hotel local current date: {today_date}
+
+28-day reference calendar:
+{calendar_28}
 
 Configured hotel data (ONLY offer what is listed here or returned by tools):
 - Hotel name: {hotel_name}
@@ -727,12 +730,16 @@ async def run_guest_agent(
     rules_res = await get_approval_rules(db)
     active_rules = [r["key"] for r in rules_res.get("rules", []) if r.get("enabled")]
 
+    from app.concierge_agent import _hotel_calendar_context
+
+    _, today_label, calendar_28 = _hotel_calendar_context(profile.get("timezone"))
     system_prompt = AGENT_SYSTEM_PROMPT.format(
         hotel_name=profile.get("name") or "this hotel",
         first_name=first_name,
         room=room,
         reply_language=reply_language_name,
-        today_date=datetime.now(UTC).date().isoformat(),
+        today_date=today_label,
+        calendar_28=calendar_28,
         check_in_time=profile.get("check_in_time", "15:00"),
         check_out_time=profile.get("check_out_time", "12:00"),
         languages_offered=", ".join(profile.get("languages") or ["en"]),
@@ -745,6 +752,19 @@ async def run_guest_agent(
     if info_docs:
         info_lines = "\n".join(f"- {d.get('title', '')}: {d.get('text', '')}" for d in info_docs)
         system_prompt = f"{system_prompt}\n\nHotel Info & Policies:\n{info_lines}"
+    res_doc = await db["reservations"].find_one({"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}})
+    if res_doc:
+        ci_val = res_doc["check_in"].date().isoformat() if isinstance(res_doc.get("check_in"), datetime) else str(res_doc.get("check_in") or "")
+        co_val = res_doc["check_out"].date().isoformat() if isinstance(res_doc.get("check_out"), datetime) else str(res_doc.get("check_out") or "")
+        system_prompt = (
+            f"{system_prompt}\n\nCurrent Stay Details (share ONLY with this guest):\n"
+            f"- Booking code: {res_doc.get('booking_code', '—')}\n"
+            f"- Check-in date: {ci_val} (check-in time: {profile.get('check_in_time', '15:00')})\n"
+            f"- Check-out date: {co_val} (check-out time: {profile.get('check_out_time', '12:00')})\n"
+            "Cancellation/Refund Rule: If the guest asks to cancel their booking or asks what their refund is, "
+            "explain the hotel's cancellation policy and direct them to their booking management page (/b/... link in their confirmation email). "
+            "NEVER cancel bookings or process refunds in chat."
+        )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for item in history[-6:]:

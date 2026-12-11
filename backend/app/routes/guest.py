@@ -83,6 +83,33 @@ def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@router.get("/stay-info")
+async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
+    """Return stay mode (upcoming/pre-arrival vs in_house) and reservation dates."""
+    from app.hotel_setup_service import get_hotel_profile
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Stay session is no longer active.",
+        )
+    profile = await get_hotel_profile(db, current_user.hotel_id or "")
+    ci = reservation.get("check_in")
+    co = reservation.get("check_out")
+    return {
+        "stay_status": reservation.get("status", "in_house"),
+        "booking_code": reservation.get("booking_code", ""),
+        "room_number": reservation.get("room_number", ""),
+        "check_in": ci.date().isoformat() if isinstance(ci, datetime) else str(ci or ""),
+        "check_out": co.date().isoformat() if isinstance(co, datetime) else str(co or ""),
+        "check_in_time": profile.get("check_in_time", "15:00"),
+        "check_out_time": profile.get("check_out_time", "12:00"),
+        "hotel_name": profile.get("name", "Hotel"),
+    }
+
+
 @router.post("/requests", status_code=status.HTTP_201_CREATED)
 async def create_guest_request(
     payload: GuestRequestCreate,

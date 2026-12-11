@@ -99,6 +99,7 @@ INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 PHONE_RE = re.compile(r"(?:\+?\d[\d\s\-()]{6,}\d)")
+DATE_LIKE_RE = re.compile(r"^(?:\d{4}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]\d{4})$")
 CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 
 
@@ -143,13 +144,20 @@ def mask_phone(phone: str) -> str:
     return f"••• ••• {tail}"
 
 
+def _redact_phone_match(match: re.Match[str]) -> str:
+    val = match.group(0)
+    if DATE_LIKE_RE.match(val.strip()):
+        return val
+    return "[REDACTED_PHONE]"
+
+
 def redact_pii(text: str) -> str:
     """Redact emails, card numbers, and phone numbers from free text."""
     if not text:
         return text
     cleaned = EMAIL_RE.sub("[REDACTED_EMAIL]", text)
     cleaned = CARD_RE.sub("[REDACTED_CARD]", cleaned)
-    cleaned = PHONE_RE.sub("[REDACTED_PHONE]", cleaned)
+    cleaned = PHONE_RE.sub(_redact_phone_match, cleaned)
     return cleaned
 
 
