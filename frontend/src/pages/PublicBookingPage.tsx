@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
+import { formatStayRange } from "../lib/dates";
 
 interface PublicBookingPayload {
   booking: {
@@ -400,7 +401,7 @@ export function PublicBookingPage() {
             <div>
               <div className="text-slate-400">Dates</div>
               <div className="font-mono text-ivory">
-                {booking.check_in} → {booking.check_out} ({booking.nights} nights)
+                {formatStayRange(booking.check_in, booking.check_out, booking.nights)}
               </div>
             </div>
             <div>

@@ -6,7 +6,9 @@ import logging
 import smtplib
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bson import ObjectId
 
@@ -33,15 +35,31 @@ def build_portal_login_url(hotel_slug: str | None = None) -> str:
     return f"{base}/h/{hotel_slug}/login" if hotel_slug else f"{base}/login"
 
 
-def _send_smtp_sync(to_email: str, subject: str, text_body: str, html_body: str) -> None:
+def _send_smtp_sync(
+    to_email: str,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    *,
+    from_name: str | None = None,
+    ics_bytes: bytes | None = None,
+) -> None:
     """Blocking SMTP send executed in a worker thread."""
     settings = get_settings()
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = settings.mail_from.strip() or settings.smtp_user.strip() or "no-reply@tamam.hotel"
+    from_addr = settings.mail_from.strip() or settings.smtp_user.strip() or "no-reply@tamam.hotel"
+    msg["From"] = formataddr((from_name.strip(), from_addr)) if from_name and from_name.strip() else from_addr
     msg["To"] = to_email
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
+    if ics_bytes:
+        msg.add_attachment(
+            ics_bytes,
+            maintype="text",
+            subtype="calendar",
+            filename="booking.ics",
+        )
 
     host = settings.smtp_host.strip()
     port = int(settings.smtp_port or 587)
@@ -235,6 +253,413 @@ def queue_invite_email(
             text_body=text_body,
             html_body=html_body,
             audit_action="password.reset" if is_reset else "invite.sent",
+        )
+    )
+    return "queued"
+
+
+# ── B4 Booking Emails, .ics Calendar & Email Events ─────────────────────────
+
+
+_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "booking_confirmed": {
+            "subject": "{hotel} — Booking Confirmed ({code})",
+            "heading": "Your stay is confirmed",
+            "intro": "Thank you, {name}. Your payment has been verified and your room is confirmed.",
+            "manage_btn": "Manage booking",
+            "stay_btn": "Your stay",
+        },
+        "cancellation_confirmed": {
+            "subject": "{hotel} — Booking Cancelled ({code})",
+            "heading": "Your booking has been cancelled",
+            "intro": "Your reservation {code} has been cancelled. {refund_line}",
+            "manage_btn": "View booking",
+            "stay_btn": "Your stay",
+        },
+        "refund_processed": {
+            "subject": "{hotel} — Refund Processed ({code})",
+            "heading": "Your refund has been initiated",
+            "intro": "We have processed a refund of {refund_str} for booking {code} (Ref: {ref}). Funds typically appear within 5–7 business days.",
+            "manage_btn": "View booking",
+            "stay_btn": "Your stay",
+        },
+        "pre_arrival_reminder": {
+            "subject": "{hotel} — Pre-Arrival Reminder ({code})",
+            "heading": "We look forward to welcoming you tomorrow",
+            "intro": "Your check-in at {hotel} is coming up on {check_in}. Use Your stay below to message our concierge before arrival.",
+            "manage_btn": "Manage booking",
+            "stay_btn": "Your stay",
+        },
+    },
+    "ar": {
+        "booking_confirmed": {
+            "subject": "{hotel} — تم تأكيد الحجز ({code})",
+            "heading": "تم تأكيد إقامتك",
+            "intro": "شكراً لك يا {name}. تم التحقق من الدفع وتأكيد غرفتك.",
+            "manage_btn": "إدارة الحجز",
+            "stay_btn": "إقامتك",
+        },
+        "cancellation_confirmed": {
+            "subject": "{hotel} — تم إلغاء الحجز ({code})",
+            "heading": "تم إلغاء حجزك",
+            "intro": "تم إلغاء الحجز {code}. {refund_line}",
+            "manage_btn": "عرض الحجز",
+            "stay_btn": "إقامتك",
+        },
+        "refund_processed": {
+            "subject": "{hotel} — تم استرداد المبلغ ({code})",
+            "heading": "تم بدء استرداد المبلغ",
+            "intro": "تمت معالجة استرداد {refund_str} للحجز {code} (المرجع: {ref}). يستغرق الوصول عادة 5–7 أيام عمل.",
+            "manage_btn": "عرض الحجز",
+            "stay_btn": "إقامتك",
+        },
+        "pre_arrival_reminder": {
+            "subject": "{hotel} — تذكير ما قبل الوصول ({code})",
+            "heading": "نتطلع للترحيب بك غداً",
+            "intro": "موعد تسجيل الوصول في {hotel} هو {check_in}. استخدم رابط إقامتك للتواصل مع الكونسيرج قبل الوصول.",
+            "manage_btn": "إدارة الحجز",
+            "stay_btn": "إقامتك",
+        },
+    },
+    "hi": {
+        "booking_confirmed": {
+            "subject": "{hotel} — बुकिंग की पुष्टि ({code})",
+            "heading": "आपका स्टे कन्फर्म हो गया है",
+            "intro": "धन्यवाद, {name}। आपका भुगतान सत्यापित हो गया है और कमरा कन्फर्म है।",
+            "manage_btn": "बुकिंग प्रबंधित करें",
+            "stay_btn": "आपका स्टे",
+        },
+        "cancellation_confirmed": {
+            "subject": "{hotel} — बुकिंग रद्द ({code})",
+            "heading": "आपकी बुकिंग रद्द कर दी गई है",
+            "intro": "आपकी बुकिंग {code} रद्द कर दी गई है। {refund_line}",
+            "manage_btn": "बुकिंग देखें",
+            "stay_btn": "आपका स्टे",
+        },
+        "refund_processed": {
+            "subject": "{hotel} — रिफंड प्रोसेस किया गया ({code})",
+            "heading": "आपका रिफंड शुरू कर दिया गया है",
+            "intro": "बुकिंग {code} के लिए {refund_str} का रिफंड प्रोसेस किया गया है (संदर्भ: {ref})। राशि 5–7 कार्य दिवसों में प्राप्त होती है।",
+            "manage_btn": "बुकिंग देखें",
+            "stay_btn": "आपका स्टे",
+        },
+        "pre_arrival_reminder": {
+            "subject": "{hotel} — आगमन पूर्व रिमाइंडर ({code})",
+            "heading": "हम कल आपका स्वागत करने के लिए उत्साहित हैं",
+            "intro": "{hotel} में आपका चेक-इन {check_in} को है। आगमन से पहले हमारे कंसीर्ज से जुड़ने के लिए नीचे दिए गए लिंक का उपयोग करें।",
+            "manage_btn": "बुकिंग प्रबंधित करें",
+            "stay_btn": "आपका स्टे",
+        },
+    },
+    "ru": {
+        "booking_confirmed": {
+            "subject": "{hotel} — Бронирование подтверждено ({code})",
+            "heading": "Ваше проживание подтверждено",
+            "intro": "Спасибо, {name}. Оплата подтверждена, ваш номер забронирован.",
+            "manage_btn": "Управление бронью",
+            "stay_btn": "Ваше проживание",
+        },
+        "cancellation_confirmed": {
+            "subject": "{hotel} — Бронирование отменено ({code})",
+            "heading": "Ваше бронирование отменено",
+            "intro": "Бронирование {code} отменено. {refund_line}",
+            "manage_btn": "Посмотреть бронь",
+            "stay_btn": "Ваше проживание",
+        },
+        "refund_processed": {
+            "subject": "{hotel} — Возврат оформлен ({code})",
+            "heading": "Возврат средств инициирован",
+            "intro": "Оформлен возврат {refund_str} по бронированию {code} (Ref: {ref}). Зачисление обычно занимает 5–7 рабочих дней.",
+            "manage_btn": "Посмотреть бронь",
+            "stay_btn": "Ваше проживание",
+        },
+        "pre_arrival_reminder": {
+            "subject": "{hotel} — Напоминание о заезде ({code})",
+            "heading": "Ждём вас завтра",
+            "intro": "Ваш заезд в {hotel} состоится {check_in}. Откройте раздел «Ваше проживание», чтобы написать консьержу до приезда.",
+            "manage_btn": "Управление бронью",
+            "stay_btn": "Ваше проживание",
+        },
+    },
+}
+
+
+def format_hotel_dt(dt_or_iso: datetime | str | None, tz_name: str | None) -> str:
+    """Format a UTC datetime/ISO string in the hotel's configured timezone."""
+    if dt_or_iso is None:
+        return "—"
+    if isinstance(dt_or_iso, str):
+        try:
+            dt = datetime.fromisoformat(dt_or_iso)
+        except ValueError:
+            return dt_or_iso
+    else:
+        dt = dt_or_iso
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    tz_label = (tz_name or "Asia/Dubai").strip()
+    try:
+        tz = ZoneInfo(tz_label)
+    except ZoneInfoNotFoundError:
+        tz = UTC
+        tz_label = "UTC"
+    local_dt = dt.astimezone(tz)
+    return f"{local_dt.strftime('%Y-%m-%d %H:%M')} ({tz_label})"
+
+
+def build_ics_bytes(
+    *,
+    booking_code: str,
+    hotel_name: str,
+    hotel_address: str,
+    room_type: str,
+    check_in_date: str,
+    check_out_date: str,
+    check_in_time: str,
+    check_out_time: str,
+    manage_url: str,
+) -> bytes:
+    """Build an RFC 5545 .ics calendar invite for a confirmed booking."""
+    ci_compact = check_in_date.replace("-", "")
+    co_compact = check_out_date.replace("-", "")
+    ci_hhmm = check_in_time.replace(":", "") + "00"
+    co_hhmm = check_out_time.replace(":", "") + "00"
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Tamam Hotel Operations//Booking//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{booking_code}@tamam.hotel",
+        f"DTSTAMP:{stamp}",
+        f"DTSTART:{ci_compact}T{ci_hhmm}",
+        f"DTEND:{co_compact}T{co_hhmm}",
+        f"SUMMARY:{hotel_name} — {room_type} ({booking_code})",
+        f"LOCATION:{hotel_address or hotel_name}",
+        f"DESCRIPTION:Booking {booking_code} · Manage: {manage_url}",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8")
+
+
+async def _deliver_booking_email_with_retries(
+    *,
+    hotel_id: str,
+    event_id: ObjectId,
+    to_email: str,
+    from_name: str,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    ics_bytes: bytes | None = None,
+) -> None:
+    """Deliver a booking email in the background with up to 3 attempts and record email_events."""
+    from app.db import db_manager
+    from app.tenant import tenant_db
+
+    raw_db = db_manager.get_database()
+    tdb = tenant_db(raw_db, hotel_id)
+    masked = mask_email(to_email)
+
+    last_err: str | None = None
+    for attempt, delay in enumerate((0, 1, 3), start=1):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(
+                _send_smtp_sync,
+                to_email,
+                subject,
+                text_body,
+                html_body,
+                from_name=from_name,
+                ics_bytes=ics_bytes,
+            )
+            await tdb["email_events"].update_one(
+                {"_id": event_id},
+                {
+                    "$set": {
+                        "status": "sent",
+                        "error": None,
+                        "attempts": attempt,
+                        "updated_at": datetime.now(UTC),
+                    }
+                },
+            )
+            return
+        except Exception as exc:
+            last_err = str(exc)
+            logger.warning("Booking email attempt %s failed for %s: %s", attempt, masked, exc)
+
+    await tdb["email_events"].update_one(
+        {"_id": event_id},
+        {
+            "$set": {
+                "status": "failed",
+                "error": last_err or "SMTP delivery failed",
+                "attempts": 3,
+                "updated_at": datetime.now(UTC),
+            }
+        },
+    )
+
+
+async def queue_booking_email(
+    tdb: Any,
+    *,
+    booking_doc: dict[str, Any],
+    email_type: str,
+    hotel_name: str,
+    hotel_address: str,
+    hotel_phone: str,
+    hotel_timezone: str,
+    check_in_time: str,
+    check_out_time: str,
+    manage_url: str,
+    stay_url: str | None = None,
+    amount_paid_str: str | None = None,
+    payment_ref: str | None = None,
+    refund_amount_str: str | None = None,
+    ics_bytes: bytes | None = None,
+) -> str:
+    """Queue a localized booking email into email_events and dispatch in the background."""
+    lang = str(booking_doc.get("guest_language") or "en")
+    if lang not in _EMAIL_COPY:
+        lang = "en"
+    tpl = _EMAIL_COPY[lang][email_type]
+    code = str(booking_doc.get("code") or "")
+    guest_name = str(booking_doc.get("guest_name") or "Guest")
+    to_email = str(booking_doc.get("guest_email") or "")
+    ci_str = (
+        booking_doc["check_in"].date().isoformat()
+        if isinstance(booking_doc.get("check_in"), datetime)
+        else str(booking_doc.get("check_in") or "")
+    )
+    co_str = (
+        booking_doc["check_out"].date().isoformat()
+        if isinstance(booking_doc.get("check_out"), datetime)
+        else str(booking_doc.get("check_out") or "")
+    )
+    nights = int(booking_doc.get("nights") or 1)
+    guests_str = f"{int(booking_doc.get('adults') or 1)} adults" + (
+        f", {int(booking_doc.get('children') or 0)} children"
+        if int(booking_doc.get("children") or 0) > 0
+        else ""
+    )
+
+    policy = booking_doc.get("policy_snapshot") or {}
+    deadline_local = format_hotel_dt(policy.get("free_cancellation_deadline"), hotel_timezone)
+    policy_text = str(policy.get("policy_text") or "")
+
+    if refund_amount_str:
+        refund_line = f"Refund of {refund_amount_str} has been initiated (typically arrives in 5–7 business days)."
+    else:
+        refund_line = "No refund applies per the hotel's cancellation policy."
+
+    subject = tpl["subject"].format(hotel=hotel_name, code=code)
+    heading = tpl["heading"]
+    intro = tpl["intro"].format(
+        name=guest_name,
+        code=code,
+        hotel=hotel_name,
+        check_in=f"{ci_str} {check_in_time} ({hotel_timezone})",
+        refund_line=refund_line,
+        refund_str=refund_amount_str or "—",
+        ref=payment_ref or "—",
+    )
+
+    safe_hotel = html.escape(hotel_name)
+    safe_addr = html.escape(hotel_address or "—")
+    safe_phone = html.escape(hotel_phone or "—")
+    safe_manage = html.escape(manage_url, quote=True)
+    safe_stay = html.escape(stay_url or "", quote=True)
+
+    stay_btn_html = (
+        f"<a href='{safe_stay}' style='display:inline-block;margin-left:10px;background:#0B1426;color:#E4CB8A;border:1px solid #C9A24B;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['stay_btn']}</a>"
+        if stay_url
+        else ""
+    )
+    pay_row_html = (
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Amount paid</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(amount_paid_str)} (Ref: {html.escape(payment_ref or '—')})</td></tr>"
+        if amount_paid_str
+        else ""
+    )
+    html_body = (
+        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
+        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
+        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{safe_hotel}</span>"
+        "</td></tr>"
+        "<tr><td style='padding:28px 28px 14px;'>"
+        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
+        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
+        "</td></tr>"
+        "<tr><td style='padding:8px 28px 20px;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#FAF8F4;border:1px solid #EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'>"
+        f"<tr><td style='padding:5px 0;color:#64748B;width:140px;'>Booking code</td><td style='padding:5px 0;font-weight:700;color:#0B1426;'>{html.escape(code)}</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Room type</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(str(booking_doc.get('room_type') or ''))}</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Dates</td><td style='padding:5px 0;color:#0B1426;'>{ci_str} ({check_in_time}) → {co_str} ({check_out_time}) · {nights} nights</td></tr>"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Guests</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(guests_str)}</td></tr>"
+        f"{pay_row_html}"
+        f"<tr><td style='padding:5px 0;color:#64748B;'>Free cancel until</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(deadline_local)}</td></tr>"
+        "</table></td></tr>"
+        "<tr><td align='center' style='padding:0 28px 24px;'>"
+        f"<a href='{safe_manage}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['manage_btn']}</a>"
+        f"{stay_btn_html}"
+        "</td></tr>"
+        "<tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px solid #EAE3D2;font-size:12px;color:#64748B;'>"
+        f"<div>{html.escape(policy_text)}</div>"
+        f"<div style='margin-top:6px;'>{safe_hotel} · {safe_addr} · {safe_phone}</div>"
+        "</td></tr></table></td></tr></table></body></html>"
+    )
+    text_body = (
+        f"{hotel_name} — {heading}\n\n"
+        f"{intro}\n\n"
+        f"Booking code: {code}\n"
+        f"Room type: {booking_doc.get('room_type', '')}\n"
+        f"Dates: {ci_str} ({check_in_time}) -> {co_str} ({check_out_time}) ({nights} nights)\n"
+        f"Guests: {guests_str}\n"
+        + (f"Amount paid: {amount_paid_str} (Ref: {payment_ref or '—'})\n" if amount_paid_str else "")
+        + f"Free cancellation deadline: {deadline_local}\n"
+        f"Policy: {policy_text}\n\n"
+        f"Manage booking: {manage_url}\n"
+        + (f"Your stay: {stay_url}\n" if stay_url else "")
+        + f"\n{hotel_name} · {hotel_address} · {hotel_phone}\n"
+    )
+
+    now = datetime.now(UTC)
+    smtp_ready = is_smtp_configured()
+    event_doc = {
+        "booking_id": str(booking_doc["_id"]),
+        "booking_code": code,
+        "type": email_type,
+        "status": "queued" if smtp_ready else "failed",
+        "error": None if smtp_ready else "email not sent (SMTP not configured)",
+        "recipient_masked": mask_email(to_email),
+        "subject": subject,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["email_events"].insert_one(event_doc)
+    if not smtp_ready:
+        return "not_configured"
+
+    asyncio.create_task(
+        _deliver_booking_email_with_retries(
+            hotel_id=tdb.hotel_id,
+            event_id=res.inserted_id,
+            to_email=to_email,
+            from_name=hotel_name,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            ics_bytes=ics_bytes,
         )
     )
     return "queued"

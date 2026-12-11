@@ -6,6 +6,7 @@ import { GuestPage } from "./pages/GuestPage";
 import { InvitePage } from "./pages/InvitePage";
 import { LandingPage } from "./pages/LandingPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ManageBookingPage } from "./pages/ManageBookingPage";
 import { ManagerPage } from "./pages/ManagerPage";
 import { PlatformPage } from "./pages/PlatformPage";
 import { PublicBookingPage } from "./pages/PublicBookingPage";
@@ -27,6 +28,7 @@ export function App() {
             <Route path="/hotels" element={<PublicHotelsPage />} />
             <Route path="/h/:slug" element={<PublicHotelPage />} />
             <Route path="/bookings/:token" element={<PublicBookingPage />} />
+            <Route path="/b/:token" element={<ManageBookingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/h/:slug/login" element={<LoginPage />} />
             <Route

@@ -18,6 +18,7 @@ import { BookingCheckoutModal, type AvailableRoomOption } from "../components/pu
 import { LeadEnquiryModal } from "../components/public/LeadEnquiryModal";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
+import { formatStayRange } from "../lib/dates";
 
 interface PublicRoomType {
   id: string;
@@ -520,7 +521,7 @@ export function PublicHotelPage() {
                 <h2 className="font-display text-3xl font-semibold text-ivory">Rooms &amp; Suites</h2>
                 <p className="mt-1 text-sm text-slate-400">
                   {availability
-                    ? `Live availability for ${availability.check_in} → ${availability.check_out} (${availability.nights} nights)`
+                    ? `Live availability for ${formatStayRange(availability.check_in, availability.check_out, availability.nights)}`
                     : `Select dates above to check live availability and hold a room for 15 minutes.`}
                 </p>
               </div>

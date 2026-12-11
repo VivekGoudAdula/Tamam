@@ -2,6 +2,7 @@ import { RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Input, Modal, Table, Toast } from "../ui";
 import { ApiError, apiRequest } from "../../lib/api";
+import { formatStayRange } from "../../lib/dates";
 
 type BookingStatus = "held" | "confirmed" | "cancelled" | "expired";
 
@@ -37,9 +38,21 @@ interface BookingRow {
   created_at: string | null;
 }
 
+interface EmailEventItem {
+  id: string;
+  type: string;
+  status: string;
+  error: string | null;
+  recipient_masked: string;
+  subject: string;
+  created_at: string | null;
+}
+
 interface BookingDetail {
   booking: BookingRow;
   audit: { id: string; action: string; actor_role: string; note: string; timestamp: string | null }[];
+  email_events?: EmailEventItem[];
+  refund_quote?: { refund_amount: number; currency: string; is_late: boolean };
 }
 
 const STATUS_TONE: Record<BookingStatus, "warning" | "success" | "danger" | "neutral"> = {
@@ -65,6 +78,7 @@ export function BookingsTab() {
 
   const [detail, setDetail] = useState<BookingDetail | null>(null);
   const [actionReason, setActionReason] = useState("");
+  const [refundChoice, setRefundChoice] = useState<"policy" | "full" | "none">("policy");
   const [actionError, setActionError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
 
@@ -112,13 +126,34 @@ export function BookingsTab() {
         `/manager/bookings/${detail.booking.id}/${kind}`,
         {
           method: "POST",
-          body: JSON.stringify({ reason: actionReason.trim() }),
+          body: JSON.stringify({
+            reason: actionReason.trim(),
+            ...(kind === "cancel" ? { refund_choice: refundChoice } : {}),
+          }),
         },
       );
       setDetail(res);
       setActionReason("");
       setToast(kind === "release" ? "Hold released." : "Booking cancelled.");
       await load();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Action failed");
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function runBookingUtility(endpoint: "resend-confirmation" | "regenerate-links", msg: string) {
+    if (!detail) return;
+    setActing(true);
+    setActionError(null);
+    try {
+      const res = await apiRequest<BookingDetail>(
+        `/manager/bookings/${detail.booking.id}/${endpoint}`,
+        { method: "POST" },
+      );
+      setDetail(res);
+      setToast(msg);
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : "Action failed");
     } finally {
@@ -229,7 +264,7 @@ export function BookingsTab() {
                     <div className="font-mono text-[11px] text-muted">Room {b.room_number}</div>
                   </td>
                   <td className="px-3 py-2.5 font-mono text-xs">
-                    {b.check_in} → {b.check_out} ({b.nights}n)
+                    {formatStayRange(b.check_in, b.check_out, b.nights)}
                   </td>
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold">
                     {b.price_snapshot.currency || "AED"}{" "}
@@ -266,7 +301,7 @@ export function BookingsTab() {
         title={detail ? `Booking ${detail.booking.code}` : "Booking"}
         subtitle={
           detail
-            ? `${detail.booking.room_type} · Room ${detail.booking.room_number} · ${detail.booking.check_in} → ${detail.booking.check_out}`
+            ? `${detail.booking.room_type} · Room ${detail.booking.room_number} · ${formatStayRange(detail.booking.check_in, detail.booking.check_out, detail.booking.nights)}`
             : undefined
         }
       >
@@ -345,6 +380,27 @@ export function BookingsTab() {
                   }}
                   placeholder="Guest called to release hold / cancel"
                 />
+                {detail.booking.payment_status === "paid" && (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                      Refund choice on cancel
+                    </label>
+                    <select
+                      value={refundChoice}
+                      onChange={(e) =>
+                        setRefundChoice(e.target.value as "policy" | "full" | "none")
+                      }
+                      className="w-full rounded-xl border border-gold-500/25 bg-navy-950 px-3 py-2 text-xs text-ivory focus:border-gold-400 focus:outline-none"
+                    >
+                      <option value="policy">
+                        Per policy ({detail.refund_quote?.currency || "INR"}{" "}
+                        {(detail.refund_quote?.refund_amount ?? 0).toLocaleString()})
+                      </option>
+                      <option value="full">Full refund</option>
+                      <option value="none">No refund</option>
+                    </select>
+                  </div>
+                )}
                 {actionError && (
                   <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-rose-200">
                     {actionError}
@@ -369,9 +425,69 @@ export function BookingsTab() {
                   >
                     Cancel booking
                   </Button>
+                  {detail.booking.status === "confirmed" && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={acting}
+                      onClick={() =>
+                        void runBookingUtility("resend-confirmation", "Confirmation email queued.")
+                      }
+                    >
+                      Resend confirmation
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={acting}
+                    onClick={() =>
+                      void runBookingUtility(
+                        "regenerate-links",
+                        "Links regenerated (old links revoked).",
+                      )
+                    }
+                  >
+                    Regenerate links
+                  </Button>
                 </div>
               </div>
             )}
+
+            <div className="space-y-1.5 border-t border-gold-500/20 pt-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-300">
+                Email log
+              </div>
+              {!detail.email_events || detail.email_events.length === 0 ? (
+                <div className="text-slate-400">No emails recorded yet.</div>
+              ) : (
+                detail.email_events.map((em) => (
+                  <div
+                    key={em.id}
+                    className="rounded-lg border border-gold-500/15 bg-navy-950/60 p-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-gold-200">{em.type}</span>
+                      <Badge
+                        tone={
+                          em.status === "sent"
+                            ? "success"
+                            : em.status === "failed"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {em.status}
+                      </Badge>
+                    </div>
+                    <div className="mt-0.5 text-slate-300">
+                      {em.recipient_masked} · {em.subject}
+                    </div>
+                    {em.error && <div className="mt-0.5 text-rose-300">{em.error}</div>}
+                  </div>
+                ))
+              )}
+            </div>
 
             <div className="space-y-2 border-t border-gold-500/20 pt-3">
               <div className="font-semibold uppercase tracking-wider text-gold-300">Audit trail</div>

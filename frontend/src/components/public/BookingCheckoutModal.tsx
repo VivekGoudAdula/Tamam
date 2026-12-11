@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Input, Modal } from "../ui";
 import { API_URL } from "../../lib/api";
+import { formatStayRange } from "../../lib/dates";
 
 export interface AvailableRoomOption {
   name: string;
@@ -83,6 +84,9 @@ export function BookingCheckoutModal({
           special_requests: specialRequests.trim(),
           consent: true,
           website,
+          language: (["en", "ar", "hi", "ru"].includes(navigator.language.slice(0, 2))
+            ? navigator.language.slice(0, 2)
+            : "en"),
         }),
       });
       if (!res.ok) {
@@ -104,7 +108,7 @@ export function BookingCheckoutModal({
       open={open}
       onClose={onClose}
       title={`Hold ${room.name}`}
-      subtitle={`${hotelName} · ${checkIn} → ${checkOut} (${room.nights} nights)`}
+      subtitle={`${hotelName} · ${formatStayRange(checkIn, checkOut, room.nights)}`}
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
         <div className="rounded-xl border border-gold-500/25 bg-navy-950/70 p-3 text-xs space-y-1">

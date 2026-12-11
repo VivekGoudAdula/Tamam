@@ -219,6 +219,17 @@ async def _confirm_booking_from_payment(
             task_id=str(booking_doc["_id"]),
             note=f"Confirmed paid booking {booking_doc['code']} (room {booking_doc['room_number']})",
         )
+        from app.booking_service import dispatch_booking_email
+
+        fresh_booking = await tdb["bookings"].find_one({"_id": booking_doc["_id"]}) or booking_doc
+        await dispatch_booking_email(
+            tdb,
+            tdb.hotel_id,
+            fresh_booking,
+            email_type="booking_confirmed",
+            payment_doc=payment_doc,
+            include_ics=True,
+        )
         return
 
     # Late payment and room is no longer available -> auto-refund and alert manager.
@@ -570,15 +581,17 @@ async def get_booking_payment_context(
     }
 
 
-async def refund_booking_payment_auto(
-    tdb: TenantDatabase, booking_doc: dict[str, Any], *, reason: str
-) -> None:
-    """Automatically refund a paid booking cancelled inside the free cancellation window."""
-    payment_doc = await tdb["payments"].find_one(
-        {"booking_id": str(booking_doc["_id"]), "status": "paid"}, sort=[("created_at", -1)]
-    )
-    if payment_doc is None:
-        return
+async def refund_booking_amount(
+    tdb: TenantDatabase,
+    booking_doc: dict[str, Any],
+    payment_doc: dict[str, Any],
+    *,
+    amount: float,
+    reason: str,
+    actor_id: str,
+    actor_role: str,
+) -> bool:
+    """Refund a specific amount on a paid booking via PaymentAdapter, audit, and send refund email."""
     pay_settings = await get_payment_settings(tdb)
     adapter = _build_adapter(hotel_live_enabled=pay_settings["live_payments_enabled"])
     order_id = payment_doc.get("order_id")
@@ -587,17 +600,19 @@ async def refund_booking_payment_auto(
         order_id = cf_status.get("order_id")
     if not order_id:
         await _mark_refund_pending_with_alert(
-            tdb, booking_doc, payment_doc, reason="Auto-refund skipped: missing Cashfree order_id"
+            tdb, booking_doc, payment_doc, reason="Refund skipped: missing Cashfree order_id"
         )
-        return
+        return False
 
     now = datetime.now(UTC)
     refund_id = f"rf_{secrets.token_hex(10)}"
-    remaining = max(0.0, float(payment_doc["amount"]) - float(payment_doc.get("refunded_amount") or 0.0))
-    if remaining <= 0:
-        return
+    already = float(payment_doc.get("refunded_amount") or 0.0)
+    remaining = round(max(0.0, float(payment_doc["amount"]) - already), 2)
+    refund_amt = round(min(float(amount), remaining), 2)
+    if refund_amt <= 0:
+        return False
     try:
-        await adapter.refund(order_id=order_id, amount=remaining, refund_id=refund_id, note=reason)
+        await adapter.refund(order_id=order_id, amount=refund_amt, refund_id=refund_id, note=reason)
         await tdb["payments"].update_one(
             {"_id": payment_doc["_id"]},
             {
@@ -605,7 +620,8 @@ async def refund_booking_payment_auto(
                     "status": "refunded",
                     "order_id": order_id,
                     "refund_id": refund_id,
-                    "refunded_amount": float(payment_doc["amount"]),
+                    "refunded_amount": round(already + refund_amt, 2),
+                    "refund_reason": reason.strip(),
                     "refunded_at": now,
                     "updated_at": now,
                 }
@@ -617,17 +633,50 @@ async def refund_booking_payment_auto(
         )
         await record_audit_event(
             tdb,
-            actor_id="visitor",
-            actor_role="guest",
+            actor_id=actor_id,
+            actor_role=actor_role,
             actor_type="user",
             action="payment.refunded",
             task_id=str(booking_doc["_id"]),
-            note=f"Auto-refunded {payment_doc['currency']} {remaining} on free cancellation ({booking_doc['code']})",
+            note=f"Refunded {payment_doc['currency']} {refund_amt} ({booking_doc['code']}): {reason.strip()}",
         )
+        from app.booking_service import dispatch_booking_email
+
+        await dispatch_booking_email(
+            tdb,
+            tdb.hotel_id,
+            booking_doc,
+            email_type="refund_processed",
+            payment_doc=payment_doc,
+            refund_amount_str=f"{payment_doc['currency']} {refund_amt:,.2f}",
+        )
+        return True
     except Exception:
         await _mark_refund_pending_with_alert(
-            tdb, booking_doc, payment_doc, reason="Free-window auto-refund failed; manual review needed"
+            tdb, booking_doc, payment_doc, reason=f"Refund failed ({reason.strip()}); manual review needed"
         )
+        return False
+
+
+async def refund_booking_payment_auto(
+    tdb: TenantDatabase, booking_doc: dict[str, Any], *, reason: str
+) -> None:
+    """Automatically refund a paid booking cancelled inside the free cancellation window."""
+    payment_doc = await tdb["payments"].find_one(
+        {"booking_id": str(booking_doc["_id"]), "status": "paid"}, sort=[("created_at", -1)]
+    )
+    if payment_doc is None:
+        return
+    remaining = max(0.0, float(payment_doc["amount"]) - float(payment_doc.get("refunded_amount") or 0.0))
+    await refund_booking_amount(
+        tdb,
+        booking_doc,
+        payment_doc,
+        amount=remaining,
+        reason=reason,
+        actor_id="visitor",
+        actor_role="guest",
+    )
 
 
 async def list_manager_payments(tdb: TenantDatabase) -> list[dict[str, Any]]:

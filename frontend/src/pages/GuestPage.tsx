@@ -98,6 +98,15 @@ export function GuestPage() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [requests, setRequests] = useState<TaskItem[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [stayInfo, setStayInfo] = useState<{
+    stay_status: string;
+    booking_code: string;
+    check_in: string;
+    check_out: string;
+    check_in_time: string;
+    check_out_time: string;
+    hotel_name: string;
+  } | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const isRtl = replyLanguage === "ar";
@@ -143,6 +152,11 @@ export function GuestPage() {
       loadLanguage(),
       loadChat(),
       loadRequests(),
+      apiRequest<typeof stayInfo>("/guest/stay-info")
+        .then((info) => {
+          if (active && info) setStayInfo(info);
+        })
+        .catch(() => {}),
     ]).finally(() => {
       if (active) {
         setLoadingInitial(false);
@@ -249,11 +263,16 @@ export function GuestPage() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-display text-lg font-semibold tracking-wide text-gold-300">
-                  Al Noor Grand Dubai
+                  {stayInfo?.hotel_name || "Al Noor Grand Dubai"}
                 </span>
               </div>
               <p className="mt-0.5 truncate text-xs text-ivory/80">
-                {user?.name ?? "Guest"} · {roomNumber ? `Room ${roomNumber}` : "Guest Suite"}
+                {user?.name ?? "Guest"} ·{" "}
+                {stayInfo?.stay_status === "upcoming"
+                  ? `Pre-arrival (${stayInfo.check_in} ${stayInfo.check_in_time})`
+                  : roomNumber
+                    ? `Room ${roomNumber}`
+                    : "Guest Suite"}
               </p>
             </div>
 
@@ -289,8 +308,9 @@ export function GuestPage() {
             </label>
           </div>
 
-          {/* Segmented View Switcher */}
-          <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-navy-900 p-1">
+          {/* Segmented View Switcher (hidden in pre-arrival mode) */}
+          {stayInfo?.stay_status !== "upcoming" && (
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-navy-900 p-1">
             <button
               type="button"
               onClick={() => setActiveTab("chat")}
@@ -321,6 +341,7 @@ export function GuestPage() {
               )}
             </button>
           </div>
+          )}
         </header>
 
         {/* Error Toast */}

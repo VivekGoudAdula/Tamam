@@ -1,5 +1,6 @@
 """Password hashing, JWT token, and stay-access token helpers."""
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -133,3 +134,23 @@ def decode_access_token(token: str) -> dict[str, Any]:
         raise RuntimeError("JWT_SECRET is not configured.")
 
     return jwt.decode(token, settings.jwt_secret, algorithms=[JWT_ALGORITHM])
+
+
+def seal_token(raw_token: str) -> str:
+    """Symmetrically obfuscate a random token with a key derived from JWT_SECRET for server-side email links."""
+    secret = get_settings().jwt_secret or "tamam-fallback"
+    raw_bytes = raw_token.encode("utf-8")
+    pad = hashlib.sha256(secret.encode("utf-8")).digest()
+    stream = (pad * ((len(raw_bytes) // len(pad)) + 1))[: len(raw_bytes)]
+    xored = bytes(a ^ b for a, b in zip(raw_bytes, stream, strict=True))
+    return base64.urlsafe_b64encode(xored).decode("ascii")
+
+
+def unseal_token(sealed: str) -> str:
+    """Recover a sealed token on the server."""
+    secret = get_settings().jwt_secret or "tamam-fallback"
+    xored = base64.urlsafe_b64decode(sealed.encode("ascii"))
+    pad = hashlib.sha256(secret.encode("utf-8")).digest()
+    stream = (pad * ((len(xored) // len(pad)) + 1))[: len(xored)]
+    raw_bytes = bytes(a ^ b for a, b in zip(xored, stream, strict=True))
+    return raw_bytes.decode("utf-8")

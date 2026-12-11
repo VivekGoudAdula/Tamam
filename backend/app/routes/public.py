@@ -5,9 +5,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from app.booking_service import (
+    cancel_manage_booking,
     cancel_public_booking,
     create_booking_hold,
+    get_manage_booking_ics,
+    get_manage_booking_payload,
     get_public_booking_by_token,
+    resend_manage_confirmation,
     search_availability,
 )
 from app.concierge_agent import run_public_concierge
@@ -182,5 +186,45 @@ async def cancel_booking_by_token(
     """Cancel a held or confirmed booking."""
     raw_db = db_manager.get_database()
     return await cancel_public_booking(
+        raw_db, token, reason=payload.reason if payload else ""
+    )
+
+
+@router.get("/manage/{token}")
+async def read_manage_booking(token: str) -> dict[str, Any]:
+    """Return booking management details, timeline, refund quote, and stay link."""
+    raw_db = db_manager.get_database()
+    return await get_manage_booking_payload(raw_db, token)
+
+
+@router.get("/manage/{token}/ics")
+async def download_manage_ics(token: str) -> Response:
+    """Download .ics calendar invite for a managed booking."""
+    raw_db = db_manager.get_database()
+    ics_bytes, filename = await get_manage_booking_ics(raw_db, token)
+    return Response(
+        content=ics_bytes,
+        media_type="text/calendar",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/manage/{token}/resend")
+async def resend_manage_email(token: str, request: Request) -> dict[str, str]:
+    """Rate-limited resend of booking confirmation email from /b/:token."""
+    ip = _client_ip(request)
+    check_rate_limit(f"resend:ip:{ip}", limit=6, window_seconds=3600)
+    check_rate_limit(f"resend:tok:{token}", limit=3, window_seconds=3600)
+    raw_db = db_manager.get_database()
+    return await resend_manage_confirmation(raw_db, token)
+
+
+@router.post("/manage/{token}/cancel")
+async def cancel_managed_booking(
+    token: str, payload: PublicBookingCancelRequest | None = None
+) -> dict[str, Any]:
+    """Cancel booking from /b/:token, trigger policy-based automatic refund, and email guest."""
+    raw_db = db_manager.get_database()
+    return await cancel_manage_booking(
         raw_db, token, reason=payload.reason if payload else ""
     )
