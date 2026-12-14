@@ -44,7 +44,7 @@ export function StayLinkPage() {
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-navy-950 p-6 text-ivory">
       <Card tone="dark" className="w-full max-w-sm text-center">
-        <h1 className="font-display text-2xl font-semibold text-gold-300">Al Noor Grand Dubai</h1>
+        <h1 className="font-display text-2xl font-semibold text-gold-300">Tamam Stay</h1>
         {!error ? (
           <p className="mt-3 text-sm text-slate-300">Opening your stay concierge...</p>
         ) : (

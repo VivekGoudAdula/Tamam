@@ -505,7 +505,8 @@ async def _execute_tool(
             {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing", "checked_out"]}}
         )
         profile = await get_hotel_profile(db, getattr(db, "hotel_id", "") or "")
-        balance = await compute_stay_balance(db, res_doc) if res_doc else {"currency": "AED", "total_amount": 0, "amount_paid": 0, "balance_remaining": 0}
+        hotel_currency = str(profile.get("currency") or "AED")
+        balance = await compute_stay_balance(db, res_doc) if res_doc else {"currency": hotel_currency, "total_amount": 0, "amount_paid": 0, "balance_remaining": 0}
         return args, {
             "ok": True,
             "card": {

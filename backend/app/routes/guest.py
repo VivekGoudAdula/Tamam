@@ -94,8 +94,10 @@ def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/stay-info")
 async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
-    """Return stay mode (upcoming/pre-arrival vs in_house) and reservation dates."""
+    """Return stay mode, hotel details, booking summary, balance, info entries, and pre-arrival state."""
+    from app.checkout_feedback_service import compute_stay_balance
     from app.hotel_setup_service import get_hotel_profile
+    from app.security import unseal_token
 
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
@@ -107,16 +109,110 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
     profile = await get_hotel_profile(db, current_user.hotel_id or "")
     ci = reservation.get("check_in")
     co = reservation.get("check_out")
+    booking_code = str(reservation.get("booking_code") or "").strip()
+    booking_doc = (
+        await db["bookings"].find_one({"code": booking_code})
+        if booking_code
+        else await db["bookings"].find_one({"reservation_id": str(reservation["_id"])})
+    )
+    balance = await compute_stay_balance(db, reservation)
+
+    manage_token = None
+    policy_text = ""
+    free_cancel_deadline = None
+    if booking_doc:
+        if booking_doc.get("token_sealed"):
+            try:
+                manage_token = unseal_token(booking_doc["token_sealed"])
+            except Exception:
+                manage_token = None
+        pol = booking_doc.get("policy_snapshot") or {}
+        policy_text = str(pol.get("policy_text") or "")
+        dl = pol.get("free_cancellation_deadline")
+        free_cancel_deadline = dl.isoformat() if isinstance(dl, datetime) else (str(dl) if dl else None)
+
+    fb_doc = await db["feedback_requests"].find_one({"reservation_id": str(reservation["_id"])})
+    feedback_token = None
+    if fb_doc and fb_doc.get("token_sealed"):
+        try:
+            feedback_token = unseal_token(fb_doc["token_sealed"])
+        except Exception:
+            feedback_token = None
+
+    info_docs = await db["hotel_info"].find({"public": {"$ne": False}}).sort("title", 1).to_list(length=30)
+    info_entries = [
+        {"id": str(d["_id"]), "title": d.get("title", ""), "text": d.get("text", "")}
+        for d in info_docs
+    ]
+    rest_docs = await db["restaurants"].find({}).sort("name", 1).to_list(length=20)
+    restaurants = [
+        {"id": str(r["_id"]), "name": r.get("name", ""), "cuisine": r.get("cuisine", "")}
+        for r in rest_docs
+    ]
+
     return {
         "stay_status": reservation.get("status", "in_house"),
-        "booking_code": reservation.get("booking_code", ""),
+        "booking_code": booking_code,
         "room_number": reservation.get("room_number", ""),
+        "room_type": reservation.get("room_type") or (booking_doc.get("room_type") if booking_doc else "") or "",
+        "adults": int(reservation.get("adults") or (booking_doc.get("adults") if booking_doc else 1) or 1),
+        "children": int(reservation.get("children") or (booking_doc.get("children") if booking_doc else 0) or 0),
         "check_in": ci.date().isoformat() if isinstance(ci, datetime) else str(ci or ""),
         "check_out": co.date().isoformat() if isinstance(co, datetime) else str(co or ""),
         "check_in_time": profile.get("check_in_time", "15:00"),
         "check_out_time": profile.get("check_out_time", "12:00"),
-        "hotel_name": profile.get("name", "Hotel"),
+        "hotel_name": profile.get("name", current_user.hotel_name or ""),
         "hotel_phone": profile.get("phone", ""),
+        "hotel_address": profile.get("address", ""),
+        "hotel_city": profile.get("city", ""),
+        "hotel_country": profile.get("country", ""),
+        "hotel_timezone": profile.get("timezone", "Asia/Dubai"),
+        "currency": profile.get("currency", balance.get("currency", "")),
+        "balance": balance,
+        "cancellation_policy_text": policy_text,
+        "free_cancellation_deadline": free_cancel_deadline,
+        "manage_token": manage_token,
+        "feedback_token": feedback_token,
+        "info_entries": info_entries,
+        "restaurants": restaurants,
+        "pre_arrival": {
+            "arrival_time": reservation.get("arrival_time") or (booking_doc.get("arrival_time") if booking_doc else "") or "",
+            "special_requests": reservation.get("special_requests") or (booking_doc.get("special_requests") if booking_doc else "") or "",
+            "airport_pickup": bool(reservation.get("airport_pickup", False)),
+            "online_check_in": bool(reservation.get("online_check_in", False)),
+        },
+    }
+
+
+@router.patch("/pre-arrival")
+async def update_guest_pre_arrival(
+    payload: dict[str, Any],
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Update guest pre-arrival checklist items on the stay reservation."""
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Stay session is no longer active.",
+        )
+    updates: dict[str, Any] = {"updated_at": datetime.now(UTC)}
+    if "arrival_time" in payload:
+        updates["arrival_time"] = str(payload["arrival_time"] or "")[:40]
+    if "special_requests" in payload:
+        updates["special_requests"] = str(payload["special_requests"] or "")[:500]
+    if "airport_pickup" in payload:
+        updates["airport_pickup"] = bool(payload["airport_pickup"])
+    if "online_check_in" in payload:
+        updates["online_check_in"] = bool(payload["online_check_in"])
+    await db["reservations"].update_one({"_id": reservation["_id"]}, {"$set": updates})
+    fresh = await db["reservations"].find_one({"_id": reservation["_id"]}) or reservation
+    return {
+        "arrival_time": fresh.get("arrival_time", ""),
+        "special_requests": fresh.get("special_requests", ""),
+        "airport_pickup": bool(fresh.get("airport_pickup", False)),
+        "online_check_in": bool(fresh.get("online_check_in", False)),
     }
 
 

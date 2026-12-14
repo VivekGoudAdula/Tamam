@@ -120,7 +120,10 @@ async def compute_stay_balance(
         booking_doc = await db["bookings"].find_one({"reservation_id": str(reservation["_id"])})
 
     total_amount = 0.0
-    currency = "AED"
+    from app.hotel_setup_service import get_hotel_profile
+
+    profile = await get_hotel_profile(db, getattr(db, "hotel_id", "") or "")
+    currency = str(profile.get("currency") or "AED")
     amount_paid = 0.0
     settled = bool(reservation.get("balance_settled_at"))
 
