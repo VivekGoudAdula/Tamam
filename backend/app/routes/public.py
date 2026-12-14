@@ -368,3 +368,29 @@ async def cancel_public_table_booking_route(
     return await cancel_public_table_booking(
         raw_db, token, reason=payload.reason if payload else ""
     )
+
+
+@router.get("/feedback/{token}")
+async def read_public_feedback_form(token: str) -> dict[str, Any]:
+    """Return public /f/:token feedback form state."""
+    from app.checkout_feedback_service import get_public_feedback_form
+
+    raw_db = db_manager.get_database()
+    return await get_public_feedback_form(raw_db, token)
+
+
+@router.post("/feedback/{token}")
+async def submit_public_feedback_route(
+    token: str,
+    payload: Any,
+    request: Request,
+) -> dict[str, Any]:
+    """Submit or edit (within 24h) public guest feedback at /f/:token."""
+    from app.checkout_feedback_service import submit_public_feedback
+    from app.schemas import FeedbackSubmitRequest
+
+    ip = _client_ip(request)
+    check_rate_limit(f"feedback:ip:{ip}", limit=20, window_seconds=3600)
+    req = FeedbackSubmitRequest.model_validate(payload)
+    raw_db = db_manager.get_database()
+    return await submit_public_feedback(raw_db, token, req.model_dump())

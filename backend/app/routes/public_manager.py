@@ -398,3 +398,143 @@ async def move_manager_table_booking(
         new_restaurant_id=req.restaurant_id,
         actor=current_user.id,
     )
+
+
+@router.post("/bookings/{booking_id}/checkout")
+async def manager_checkout_booking(
+    booking_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Check out a guest from the manager Bookings page."""
+    from app.checkout_feedback_service import perform_checkout
+    from app.platform import get_hotel_by_id
+    from app.task_service import parse_object_id
+
+    ensure_not_support_view(current_user)
+    tdb = get_user_tenant_db(current_user)
+    oid = parse_object_id(booking_id, "Booking")
+    booking_doc = await tdb["bookings"].find_one({"_id": oid})
+    if not booking_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+    res_doc = await tdb["reservations"].find_one({"booking_code": booking_doc.get("code")})
+    if not res_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stay reservation not found for this booking.")
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    return await perform_checkout(
+        tdb,
+        hotel_doc,
+        res_doc,
+        source="manager",
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+    )
+
+
+@router.post("/bookings/{booking_id}/settle-balance")
+async def manager_settle_booking_balance(
+    booking_id: str,
+    current_user: ManagerUser,
+    payload: Any = None,
+) -> dict[str, Any]:
+    """Mark a booking's remaining balance as settled at the front desk."""
+    from app.checkout_feedback_service import settle_booking_balance
+    from app.schemas import BalanceSettleRequest
+
+    ensure_not_support_view(current_user)
+    req = BalanceSettleRequest.model_validate(payload or {})
+    return await settle_booking_balance(
+        get_user_tenant_db(current_user),
+        booking_id,
+        actor_id=current_user.id,
+        note=req.note,
+    )
+
+
+@router.get("/feedback-settings")
+async def read_feedback_settings(current_user: ManagerUser) -> dict[str, Any]:
+    """Return per-hotel auto-checkout grace hours and feedback settings."""
+    from app.checkout_feedback_service import get_feedback_settings
+
+    return await get_feedback_settings(get_user_tenant_db(current_user))
+
+
+@router.put("/feedback-settings")
+async def save_feedback_settings(
+    payload: Any,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Update per-hotel auto-checkout grace hours and feedback settings."""
+    from app.checkout_feedback_service import update_feedback_settings
+    from app.schemas import FeedbackSettingsUpdateRequest
+
+    ensure_not_support_view(current_user)
+    req = FeedbackSettingsUpdateRequest.model_validate(payload)
+    return await update_feedback_settings(
+        get_user_tenant_db(current_user), req.model_dump(), actor_id=current_user.id
+    )
+
+
+@router.get("/feedback")
+async def get_manager_feedback_list(
+    current_user: ManagerUser,
+    rating: int | None = Query(None, ge=1, le=5),
+    topic: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    """List submitted guest feedback with KPIs and filters."""
+    from app.checkout_feedback_service import list_manager_feedback
+
+    return await list_manager_feedback(
+        get_user_tenant_db(current_user),
+        rating=rating,
+        topic=topic,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+@router.get("/feedback/{feedback_id}")
+async def read_manager_feedback_detail(
+    feedback_id: str,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Return feedback detail and the stay's complete service timeline."""
+    from app.checkout_feedback_service import get_manager_feedback_detail
+
+    return await get_manager_feedback_detail(get_user_tenant_db(current_user), feedback_id)
+
+
+@router.post("/feedback/{feedback_id}/handle")
+async def handle_manager_feedback(
+    feedback_id: str,
+    payload: Any,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Mark a feedback item as handled with an internal note."""
+    from app.checkout_feedback_service import mark_feedback_handled
+    from app.schemas import FeedbackHandleRequest
+
+    ensure_not_support_view(current_user)
+    req = FeedbackHandleRequest.model_validate(payload or {})
+    return await mark_feedback_handled(
+        get_user_tenant_db(current_user),
+        feedback_id,
+        internal_note=req.internal_note,
+        actor_id=current_user.id,
+    )
+
+
+@router.post("/feedback/{feedback_id}/reveal")
+async def reveal_manager_feedback_contact(
+    feedback_id: str,
+    current_user: ManagerUser,
+) -> dict[str, str]:
+    """Audited reveal of guest email and phone on a feedback item."""
+    from app.checkout_feedback_service import reveal_feedback_contact
+
+    return await reveal_feedback_contact(
+        get_user_tenant_db(current_user),
+        feedback_id,
+        actor_id=current_user.id,
+    )

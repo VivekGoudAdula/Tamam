@@ -101,7 +101,8 @@ Operational rules:
 15. If the message is only a greeting or thanks, reply politely and create nothing.
 16. Priority rules: water leaks, no AC, no hot water, or safety/security issues must be "high" or "urgent". Routine items (towels, pillows, amenities, dining, taxi) must be "normal".
 17. Guest confirmation / issue reporting: if a completed task is awaiting confirmation (verification="pending" from get_open_requests) and the guest says it went well, call confirm_task(task_id). If the guest says it was not resolved or never arrived, call report_issue(task_id, note) and tell them the team is on it.
-18. Always reply in {reply_language}, whatever language the guest writes in and whatever language tool results are in. Translate tool facts into {reply_language}; keep restaurant names, times and numbers exactly as returned."""
+18. Checkout & Feedback: If the guest asks how to check out or says "check me out", call `propose_checkout` to show the Check out card and state the check-out time policy. You NEVER check anyone out yourself (the guest's click commits). Late checkout requests still require `request_approval`. Never write, edit, or promise anything about guest feedback.
+19. Always reply in {reply_language}, whatever language the guest writes in and whatever language tool results are in. Translate tool facts into {reply_language}; keep restaurant names, times and numbers exactly as returned."""
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -159,6 +160,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "function": {
             "name": "get_my_table_booking",
             "description": "Read the current guest's latest table booking.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_checkout",
+            "description": "Show a Check out card with check-out policy and balance summary (does NOT check the guest out).",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -483,6 +496,26 @@ async def _execute_tool(
             party_size=party_raw,
         )
         return args, res
+
+    if name == "propose_checkout":
+        from app.checkout_feedback_service import compute_stay_balance
+        from app.hotel_setup_service import get_hotel_profile
+
+        res_doc = await db["reservations"].find_one(
+            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing", "checked_out"]}}
+        )
+        profile = await get_hotel_profile(db, getattr(db, "hotel_id", "") or "")
+        balance = await compute_stay_balance(db, res_doc) if res_doc else {"currency": "AED", "total_amount": 0, "amount_paid": 0, "balance_remaining": 0}
+        return args, {
+            "ok": True,
+            "card": {
+                "type": "checkout_proposal",
+                "room_number": room,
+                "check_out_time": profile.get("check_out_time", "12:00"),
+                "status": res_doc.get("status", "in_house") if res_doc else "in_house",
+                "balance": balance,
+            },
+        }
 
     if name == "get_my_table_booking":
         doc = await db["table_bookings"].find_one({"guest_id": guest_id}, sort=[("created_at", -1)])
@@ -885,6 +918,7 @@ async def run_guest_agent(
     created_tasks: list[dict[str, Any]] = []
     created_approvals: list[dict[str, Any]] = []
     table_cards: list[dict[str, Any]] = []
+    checkout_cards: list[dict[str, Any]] = []
     reply_text = ""
     error_text: str | None = None
     fallback_used = False
@@ -937,6 +971,8 @@ async def run_guest_agent(
                     card = dict(result["card"])
                     card["card_id"] = f"tbl_{secrets.token_hex(6)}"
                     table_cards.append(card)
+                if fn_name == "propose_checkout" and isinstance(result, dict) and result.get("ok") and isinstance(result.get("card"), dict):
+                    checkout_cards.append(dict(result["card"]))
                 messages.append(
                     {
                         "role": "tool",
@@ -1014,4 +1050,5 @@ async def run_guest_agent(
         "reply": reply_text,
         "tasks_created": created_tasks,
         "table_cards": table_cards,
+        "checkout_cards": checkout_cards,
     }

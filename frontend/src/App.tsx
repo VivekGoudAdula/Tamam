@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AuthProvider } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
+import { FeedbackPage } from "./pages/FeedbackPage";
 import { GuestPage } from "./pages/GuestPage";
 import { InvitePage } from "./pages/InvitePage";
 import { LandingPage } from "./pages/LandingPage";
@@ -31,6 +32,7 @@ export function App() {
             <Route path="/bookings/:token" element={<PublicBookingPage />} />
             <Route path="/b/:token" element={<ManageBookingPage />} />
             <Route path="/t/:token" element={<ManageTableBookingPage />} />
+            <Route path="/f/:token" element={<FeedbackPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/h/:slug/login" element={<LoginPage />} />
             <Route

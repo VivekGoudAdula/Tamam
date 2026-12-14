@@ -593,6 +593,7 @@ async def read_analytics(
     range_key: str = Query("24h", alias="range", pattern="^(today|24h|7d|all)$"),
 ) -> dict[str, Any]:
     """Return manager operational, SLA, recovery, agent, and workload analytics."""
+    from app.checkout_feedback_service import get_feedback_kpi_summary
     from app.db import db_manager
     from app.platform import get_hotel_by_id
     from app.table_booking_service import get_covers_today_kpi
@@ -601,6 +602,7 @@ async def read_analytics(
     data = await compute_analytics(db, range_key)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "")
     data["covers_today"] = await get_covers_today_kpi(db, hotel_doc)
+    data["feedback_kpis"] = await get_feedback_kpi_summary(db)
     return data
 
 

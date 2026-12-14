@@ -661,6 +661,7 @@ async def _process_pre_arrival_reminders(db: TenantDatabase) -> None:
 
 async def recovery_worker_loop() -> None:
     """Background asyncio loop iterating over all active hotels every 10 seconds."""
+    from app.checkout_feedback_service import process_checkout_and_feedback_tick
     from app.hotel_setup_service import regenerate_all_restaurant_slots
     from app.table_booking_service import expire_stale_table_requests
 
@@ -677,6 +678,7 @@ async def recovery_worker_loop() -> None:
                         hdb = tenant_db(raw_db, hid)
                         await expire_stale_holds(hdb)
                         await expire_stale_table_requests(hdb)
+                        await process_checkout_and_feedback_tick(hdb, hotel)
                         await _process_pre_arrival_reminders(hdb)
                         await run_recovery_tick(hdb)
                         if _last_slot_regen_date.get(hid) != today_key:

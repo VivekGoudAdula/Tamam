@@ -602,3 +602,37 @@ class ManagerWalkInTableBookingRequest(BaseModel):
     guest_email: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=500)
     source: Literal["manager", "phone", "walk_in"] = "manager"
+
+
+class FeedbackSubmitRequest(BaseModel):
+    """Public guest feedback submission at /f/:token."""
+
+    overall_rating: int = Field(ge=1, le=5)
+    room_cleanliness: int | None = Field(default=None, ge=1, le=5)
+    staff_service: int | None = Field(default=None, ge=1, le=5)
+    dining: int | None = Field(default=None, ge=1, le=5)
+    value: int | None = Field(default=None, ge=1, le=5)
+    requests_handled: int | None = Field(default=None, ge=1, le=5)
+    comment: str = Field(default="", max_length=2000)
+    contact_requested: bool = False
+
+
+class FeedbackHandleRequest(BaseModel):
+    """Manager mark-handled payload for a feedback item."""
+
+    internal_note: str = Field(default="", max_length=1000)
+
+
+class FeedbackSettingsUpdateRequest(BaseModel):
+    """Manager settings for auto-checkout grace hours and guest feedback."""
+
+    auto_checkout_grace_hours: int = Field(default=3, ge=0, le=24)
+    feedback_delay_hours: int = Field(default=2, ge=0, le=72)
+    feedback_review_url: str = Field(default="", max_length=500)
+    feedback_reminders_enabled: bool = True
+
+
+class BalanceSettleRequest(BaseModel):
+    """Manager front-desk balance settlement payload."""
+
+    note: str = Field(default="", max_length=500)

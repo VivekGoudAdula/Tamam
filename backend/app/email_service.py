@@ -911,3 +911,136 @@ async def queue_table_booking_email(
         )
     )
     return "queued"
+
+
+_FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "feedback_invite": {
+            "subject": "{hotel} — How was your stay?",
+            "heading": "Thank you for staying with us",
+            "intro": "Dear {name}, we hope you had a wonderful stay at {hotel}. Please take a minute to share your feedback.",
+            "btn": "Share your feedback",
+        },
+        "feedback_reminder": {
+            "subject": "{hotel} — Reminder: share your stay feedback",
+            "heading": "We value your thoughts",
+            "intro": "Dear {name}, we would still love to hear about your recent stay at {hotel}. Your feedback helps us improve.",
+            "btn": "Rate your stay",
+        },
+    },
+    "ar": {
+        "feedback_invite": {
+            "subject": "{hotel} — كيف كانت إقامتك؟",
+            "heading": "شكراً لإقامتك معنا",
+            "intro": "عزيزي {name}، نأمل أن تكون قد استمتعت بإقامتك في {hotel}. يسعدنا تخصيص دقيقة لمشاركة رأيك.",
+            "btn": "شاركنا رأيك",
+        },
+        "feedback_reminder": {
+            "subject": "{hotel} — تذكير: شاركنا تقييم إقامتك",
+            "heading": "رأيك يهمنا",
+            "intro": "عزيزي {name}، ما زلنا نتطلع لمعرفة رأيك حول إقامتك الأخيرة في {hotel}.",
+            "btn": "قيّم إقامتك",
+        },
+    },
+    "hi": {
+        "feedback_invite": {
+            "subject": "{hotel} — आपका प्रवास कैसा रहा?",
+            "heading": "हमारे साथ रुकने के लिए धन्यवाद",
+            "intro": "प्रिय {name}, आशा है {hotel} में आपका प्रवास शानदार रहा। कृपया एक मिनट निकालकर अपना अनुभव साझा करें।",
+            "btn": "फीडबैक दें",
+        },
+        "feedback_reminder": {
+            "subject": "{hotel} — अनुस्मारक: अपने प्रवास का अनुभव साझा करें",
+            "heading": "आपकी राय हमारे लिए महत्वपूर्ण है",
+            "intro": "प्रिय {name}, हम अभी भी {hotel} में आपके हालिया प्रवास के बारे में सुनना पसंद करेंगे।",
+            "btn": "प्रवास को रेट करें",
+        },
+    },
+    "ru": {
+        "feedback_invite": {
+            "subject": "{hotel} — Как прошло ваше пребывание?",
+            "heading": "Спасибо, что выбрали нас",
+            "intro": "Уважаемый(ая) {name}, надеемся, вам понравилось в {hotel}. Поделитесь, пожалуйста, впечатлением о проживании.",
+            "btn": "Оставить отзыв",
+        },
+        "feedback_reminder": {
+            "subject": "{hotel} — Напоминание: оцените ваше пребывание",
+            "heading": "Нам важно ваше мнение",
+            "intro": "Уважаемый(ая) {name}, мы будем рады узнать ваше мнение о недавнем пребывании в {hotel}.",
+            "btn": "Оценить пребывание",
+        },
+    },
+}
+
+
+async def queue_feedback_email(
+    tdb: Any,
+    *,
+    feedback_doc: dict[str, Any],
+    hotel_doc: dict[str, Any],
+    email_type: str,
+    feedback_url: str,
+) -> str:
+    """Queue a localized post-checkout feedback invite or reminder email."""
+    to_email = str(feedback_doc.get("guest_email") or "").strip()
+    if not to_email:
+        return "skipped"
+    lang = str(feedback_doc.get("guest_language") or "en")
+    if lang not in _FEEDBACK_EMAIL_COPY:
+        lang = "en"
+    tpl = _FEEDBACK_EMAIL_COPY[lang][email_type]
+    hotel_name = str(hotel_doc.get("name") or "Hotel")
+    guest_name = str(feedback_doc.get("guest_name") or "Guest")
+    subject = tpl["subject"].format(hotel=hotel_name)
+    heading = tpl["heading"]
+    intro = tpl["intro"].format(name=guest_name, hotel=hotel_name)
+
+    html_body = (
+        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
+        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
+        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
+        "</td></tr>"
+        "<tr><td style='padding:28px 28px 16px;'>"
+        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
+        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
+        "</td></tr>"
+        "<tr><td align='center' style='padding:8px 28px 28px;'>"
+        f"<a href='{html.escape(feedback_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['btn']}</a>"
+        "</td></tr>"
+        "</table></td></tr></table></body></html>"
+    )
+    text_body = f"{hotel_name} — {heading}\n\n{intro}\n\n{feedback_url}\n"
+
+    now = datetime.now(UTC)
+    smtp_ready = is_smtp_configured()
+    event_doc = {
+        "booking_id": str(feedback_doc.get("_id") or ""),
+        "booking_code": str(feedback_doc.get("booking_code") or ""),
+        "type": email_type,
+        "status": "queued" if smtp_ready else "failed",
+        "error": None if smtp_ready else "email not sent (SMTP not configured)",
+        "recipient_masked": mask_email(to_email),
+        "subject": subject,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["email_events"].insert_one(event_doc)
+    if not smtp_ready:
+        return "not_configured"
+
+    asyncio.create_task(
+        _deliver_booking_email_with_retries(
+            hotel_id=tdb.hotel_id,
+            event_id=res.inserted_id,
+            to_email=to_email,
+            from_name=hotel_name,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            ics_bytes=None,
+        )
+    )
+    return "queued"

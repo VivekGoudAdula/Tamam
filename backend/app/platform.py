@@ -112,6 +112,13 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
         unique=True,
         partialFilterExpression={"token_hash": {"$type": "string"}},
     )
+    await db["feedback_requests"].create_index([("hotel_id", 1), ("reservation_id", 1)], unique=True)
+    await db["feedback_requests"].create_index([("hotel_id", 1), ("status", 1), ("created_at", -1)])
+    await db["feedback_requests"].create_index(
+        "token_hash",
+        unique=True,
+        partialFilterExpression={"token_hash": {"$type": "string"}},
+    )
     await db["public_leads"].create_index([("hotel_id", 1), ("created_at", -1)])
     await db["public_leads"].create_index([("hotel_id", 1), ("status", 1)])
     await db["public_photos"].create_index([("hotel_id", 1), ("order", 1)])

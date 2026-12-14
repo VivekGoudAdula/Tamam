@@ -17,6 +17,7 @@ import {
   Menu,
   MessageSquare,
   Sliders,
+  Star,
   UserCheck,
   Users,
   UtensilsCrossed,
@@ -32,6 +33,7 @@ import { BookingSettingsTab } from "../components/manager/BookingSettingsTab";
 import { BookingsTab } from "../components/manager/BookingsTab";
 import { ConciergeTab } from "../components/manager/ConciergeTab";
 import { DiningTab } from "../components/manager/DiningTab";
+import { FeedbackTab } from "../components/manager/FeedbackTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
@@ -61,6 +63,7 @@ type ManagerTab =
   | "payment-settings"
   | "leads"
   | "concierge"
+  | "feedback"
   | "approvals"
   | "alerts"
   | "scorecard"
@@ -234,6 +237,7 @@ export function ManagerPage() {
         { key: "payment-settings" as const, label: "Payment settings", icon: Sliders },
         { key: "leads" as const, label: "Leads inbox", icon: Inbox },
         { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
+        { key: "feedback" as const, label: "Feedback", icon: Star },
       ],
     },
     {
@@ -424,6 +428,7 @@ export function ManagerPage() {
               {activeTab === "payment-settings" && <PaymentSettingsTab />}
               {activeTab === "leads" && <LeadsInboxTab />}
               {activeTab === "concierge" && <ConciergeTab />}
+              {activeTab === "feedback" && <FeedbackTab />}
               {activeTab === "scorecard" && <ScorecardTab />}
               {activeTab === "roi" && <RoiCalculatorTab />}
               {activeTab === "audit" && <AuditLogTab />}
