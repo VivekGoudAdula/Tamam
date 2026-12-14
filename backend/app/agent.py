@@ -1,8 +1,11 @@
 """Tamam Agent v1: guest request classification, feasibility checks, and safe fallback."""
 
+import asyncio
 import json
+import re
+import secrets
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo.asynchronous.database import AsyncDatabase
@@ -385,9 +388,229 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 FALLBACK_REPLY = (
-    "Thank you for your message. A staff member from our team will review your request "
-    "and assist you shortly."
+    "I couldn't complete this automatically, so I've asked the front desk to help. "
+    "You'll hear back here."
 )
+
+
+def _classify_error_type(error_text: str | None) -> str | None:
+    """Classify an agent error string into a concise machine-readable error_type."""
+    if not error_text:
+        return None
+    lower = error_text.lower()
+    if "429" in lower or "rate limit" in lower or "tpm" in lower:
+        return "provider_429"
+    if "tool_use_failed" in lower or "malformed" in lower or ("tool" in lower and "json" in lower):
+        return "malformed_tool_call"
+    if "no matching restaurant" in lower or ("restaurant" in lower and "not found" in lower):
+        return "no_matching_restaurant"
+    if "timeout" in lower or "timed out" in lower:
+        return "timeout"
+    if "weekday" in lower or "validation" in lower or "past date" in lower:
+        return "validation"
+    if "permission" in lower or "disabled" in lower or "not allowed" in lower:
+        return "permission"
+    if "max tool rounds" in lower:
+        return "max_tool_rounds"
+    return "provider_error"
+
+
+async def _load_pending_request(db: AsyncDatabase, guest_id: str) -> dict[str, Any]:
+    """Load per-conversation pending request state from concierge_sessions."""
+    doc = await db["concierge_sessions"].find_one({"session_id": f"guest:{guest_id}"})
+    pending = dict((doc or {}).get("pending_request") or {})
+    updated_at_raw = pending.get("updated_at")
+    if isinstance(updated_at_raw, str) and updated_at_raw:
+        try:
+            dt = datetime.fromisoformat(updated_at_raw.replace("Z", "+00:00"))
+            if datetime.now(UTC) - dt > timedelta(hours=2):
+                return {}
+        except ValueError:
+            return {}
+    return pending
+
+
+async def _save_pending_request(db: AsyncDatabase, guest_id: str, pending: dict[str, Any]) -> None:
+    """Persist per-conversation pending request state with 7-day TTL."""
+    now = datetime.now(UTC)
+    await db["concierge_sessions"].update_one(
+        {"session_id": f"guest:{guest_id}"},
+        {
+            "$set": {
+                "session_id": f"guest:{guest_id}",
+                "guest_id": guest_id,
+                "pending_request": pending,
+                "updated_at": now,
+                "expires_at": now + timedelta(days=7),
+            }
+        },
+        upsert=True,
+    )
+
+
+def _extract_table_slots_from_message(
+    *,
+    message: str,
+    pending: dict[str, Any],
+    rest_docs: list[dict[str, Any]],
+    tz_name: str | None,
+) -> tuple[dict[str, Any], bool]:
+    """Update pending table-booking slots deterministically from short guest answers."""
+    from app.table_booking_service import _hotel_now, _normalize_restaurant_name
+
+    text = message.strip()
+    lower = text.lower()
+    if any(p in lower for p in ("start over", "never mind", "nevermind", "forget it", "clear request")):
+        return {}, False
+
+    updated = dict(pending)
+    slot_filled = False
+
+    norm_msg = _normalize_restaurant_name(text)
+    matched_rests = []
+    for r in rest_docs:
+        r_name = str(r.get("name") or "")
+        r_norm = _normalize_restaurant_name(r_name)
+        if not r_norm:
+            continue
+        if r_norm in norm_msg or (len(norm_msg) >= 4 and norm_msg in r_norm):
+            matched_rests.append(r)
+    if len(matched_rests) == 1:
+        r = matched_rests[0]
+        if updated.get("restaurant_name") != r.get("name"):
+            slot_filled = True
+        updated["intent"] = "table_booking"
+        updated["restaurant_id"] = str(r["_id"])
+        updated["restaurant_name"] = str(r.get("name") or "")
+
+    has_table_cue = any(
+        w in lower for w in ("table", "reserve", "reservation", "restaurant", "dinner", "lunch", "breakfast", "dine")
+    )
+    if has_table_cue and not updated.get("intent"):
+        updated["intent"] = "table_booking"
+        slot_filled = True
+
+    if updated.get("intent") != "table_booking":
+        return updated, slot_filled
+
+    if any(p in lower for p in ("only me", "just me", "myself", "alone", "solo")):
+        if updated.get("party_size") != 1:
+            updated["party_size"] = 1
+            slot_filled = True
+    elif any(p in lower for p in ("two of us", "2 of us", "just us two", "couple")):
+        if updated.get("party_size") != 2:
+            updated["party_size"] = 2
+            slot_filled = True
+    elif re.fullmatch(r"\d{1,2}", text) and not updated.get("party_size"):
+        val = int(text)
+        if 1 <= val <= 20:
+            updated["party_size"] = val
+            slot_filled = True
+    else:
+        m_party = re.search(r"\b(?:for\s+|party\s+of\s+)?(\d{1,2})\s*(?:people|guests|persons|pax|adults)?\b", lower)
+        if m_party and ("for " in lower or "people" in lower or "guests" in lower or "persons" in lower or "pax" in lower or "party" in lower):
+            val = int(m_party.group(1))
+            if 1 <= val <= 20 and updated.get("party_size") != val:
+                updated["party_size"] = val
+                slot_filled = True
+
+    hotel_today = _hotel_now(tz_name).date()
+    if "today" in lower or "tonight" in lower:
+        iso = hotel_today.isoformat()
+        if updated.get("date") != iso:
+            updated["date"] = iso
+            slot_filled = True
+    elif "tomorrow" in lower:
+        iso = (hotel_today + timedelta(days=1)).isoformat()
+        if updated.get("date") != iso:
+            updated["date"] = iso
+            slot_filled = True
+    else:
+        m_iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+        if m_iso:
+            updated["date"] = m_iso.group(1)
+            slot_filled = True
+
+    m_ampm = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", lower)
+    if m_ampm:
+        hr = int(m_ampm.group(1))
+        mn = int(m_ampm.group(2) or 0)
+        ampm = m_ampm.group(3)
+        if ampm == "pm" and hr < 12:
+            hr += 12
+        elif ampm == "am" and hr == 12:
+            hr = 0
+        if 0 <= hr <= 23 and 0 <= mn <= 59:
+            t_str = f"{hr:02d}:{mn:02d}"
+            if updated.get("time") != t_str:
+                updated["time"] = t_str
+                slot_filled = True
+    else:
+        m_24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text)
+        if m_24:
+            t_str = f"{int(m_24.group(1)):02d}:{m_24.group(2)}"
+            if updated.get("time") != t_str:
+                updated["time"] = t_str
+                slot_filled = True
+
+    missing: list[str] = []
+    if not updated.get("restaurant_name"):
+        missing.append("restaurant")
+    if not updated.get("date"):
+        missing.append("date")
+    if not updated.get("time"):
+        missing.append("time")
+    if not updated.get("party_size"):
+        missing.append("party_size")
+    updated["missing_slots"] = missing
+    updated["updated_at"] = datetime.now(UTC).isoformat()
+    return updated, slot_filled
+
+
+def _next_clarifying_question(pending: dict[str, Any], rest_docs: list[dict[str, Any]]) -> str:
+    """Return one concise clarifying question for the next missing table slot."""
+    missing = pending.get("missing_slots") or []
+    if "restaurant" in missing:
+        names = ", ".join(str(r.get("name") or "") for r in rest_docs[:5] if r.get("name"))
+        return f"Which restaurant would you like to dine at? ({names})" if names else "Which restaurant would you like to reserve?"
+    if "date" in missing:
+        return "What date would you like the table for (for example, today or tomorrow)?"
+    if "time" in missing:
+        return "What time would you like your table?"
+    if "party_size" in missing:
+        return "How many guests will be joining?"
+    return "Could you confirm any special notes or preferences for your table?"
+
+
+def _summarize_fallback_task(
+    *,
+    message: str,
+    history: list[dict[str, str]],
+    pending: dict[str, Any],
+) -> tuple[str, str]:
+    """Build a meaningful task title and description from pending state and last 3 messages."""
+    if pending.get("intent") == "table_booking":
+        parts = ["Table"]
+        if pending.get("party_size"):
+            parts.append(f"for {pending['party_size']}")
+        if pending.get("restaurant_name"):
+            parts.append(str(pending["restaurant_name"]))
+        if pending.get("date") or pending.get("time"):
+            dt_part = " ".join(x for x in [pending.get("date"), pending.get("time")] if x)
+            parts.append(dt_part)
+        title = ", ".join(parts)[:80]
+    else:
+        recent_guest = [h["content"].strip() for h in history[-3:] if h.get("role") == "user" and h.get("content")]
+        recent_guest.append(message.strip())
+        meaningful = next((t for t in reversed(recent_guest) if len(t) > 3 and not t.isdigit()), message.strip())
+        title = meaningful[:80] or "Guest request"
+
+    recent_lines = [f"{h.get('role', 'user')}: {h.get('content', '').strip()}" for h in history[-3:]]
+    recent_lines.append(f"user: {message.strip()}")
+    if pending:
+        recent_lines.append(f"pending_state: {json.dumps(pending)}")
+    description = "\n".join(recent_lines)[:1000]
+    return title, description
 
 
 def _normalize_department(value: Any) -> Department:
@@ -806,6 +1029,7 @@ async def run_guest_agent(
                 "reply": reply_text,
                 "latency_ms": round((time.perf_counter() - start) * 1000, 1),
                 "error": f"Emergency escalated: {emergency_type}",
+                "error_type": "emergency",
                 "fallback_used": False,
                 "created_at": datetime.now(UTC),
             }
@@ -910,7 +1134,9 @@ async def run_guest_agent(
             "NEVER cancel bookings or process refunds in chat."
         )
 
+    hotel_doc: dict[str, Any] | None = None
     active_tools = list(TOOL_DEFINITIONS)
+    tables_enabled = True
     if hid := getattr(db, "hotel_id", None):
         from app.platform import get_hotel_by_id, resolve_hotel_modules
 
@@ -918,12 +1144,30 @@ async def run_guest_agent(
         if hotel_doc is not None:
             mods = resolve_hotel_modules(hotel_doc)
             if not mods["tables"]:
+                tables_enabled = False
                 disabled_tbl = {"search_tables", "propose_table_booking", "get_my_table_booking", "check_restaurant_availability"}
                 active_tools = [t for t in active_tools if (t.get("function") or {}).get("name") not in disabled_tbl]
                 system_prompt = (
                     f"{system_prompt}\n\nDisabled modules: Restaurant table booking is disabled for this hotel. "
                     "If the guest asks to book or check a table, explain you cannot help with that directly and offer to pass the request to the front desk."
                 )
+
+    pending_before = await _load_pending_request(db, guest_id)
+    pending_state, slot_filled = _extract_table_slots_from_message(
+        message=message,
+        pending=pending_before,
+        rest_docs=rest_docs,
+        tz_name=profile.get("timezone"),
+    )
+    if pending_state != pending_before:
+        await _save_pending_request(db, guest_id, pending_state)
+    if pending_state.get("intent"):
+        system_prompt = (
+            f"{system_prompt}\n\nPending guest request state:\n{json.dumps(pending_state)}\n"
+            "Ask at most ONE short clarifying question for the next missing slot. "
+            "Never re-ask slots that are already filled. When all table slots (restaurant_name, date, time, party_size) "
+            "are filled, call propose_table_booking immediately."
+        )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for item in history[-6:]:
@@ -941,12 +1185,27 @@ async def run_guest_agent(
 
     try:
         for _round in range(MAX_TOOL_ROUNDS):
-            assistant_msg = await chat_completion(
-                model=model,
-                messages=messages,
-                tools=active_tools,
-                temperature=0.1,
-            )
+            assistant_msg = None
+            last_llm_err: Exception | None = None
+            for attempt in range(2):
+                try:
+                    assistant_msg = await chat_completion(
+                        model=model,
+                        messages=messages,
+                        tools=active_tools,
+                        temperature=0.1,
+                    )
+                    break
+                except LLMError as exc:
+                    last_llm_err = exc
+                    err_lower = str(exc).lower()
+                    retryable = any(k in err_lower for k in ("429", "rate limit", "tool_use_failed", "malformed", "timeout", "502", "503", "504"))
+                    if attempt == 0 and retryable:
+                        await asyncio.sleep(1.5)
+                        continue
+                    raise
+            if assistant_msg is None and last_llm_err is not None:
+                raise last_llm_err
             tool_calls = assistant_msg.get("tool_calls") or []
             if not tool_calls:
                 reply_text = str(assistant_msg.get("content") or "").strip()
@@ -1003,11 +1262,44 @@ async def run_guest_agent(
     except Exception as exc:
         error_text = f"Unexpected agent error: {exc}"
 
+    # Deterministic recovery for pending table requests if LLM failed/errored.
+    if (error_text or not reply_text) and tables_enabled and pending_state.get("intent") == "table_booking":
+        missing = pending_state.get("missing_slots") or []
+        if not missing and not table_cards:
+            from app.table_booking_service import propose_table
+
+            prop = await propose_table(
+                db,
+                hotel_doc or {},
+                restaurant_query=str(pending_state.get("restaurant_name") or ""),
+                date_str=str(pending_state.get("date") or ""),
+                time_str=str(pending_state.get("time") or ""),
+                party_size=int(pending_state.get("party_size") or 1),
+            )
+            if prop.get("ok") and isinstance(prop.get("card"), dict):
+                card = dict(prop["card"])
+                card["card_id"] = f"tbl_{secrets.token_hex(6)}"
+                table_cards.append(card)
+                reply_text = (
+                    f"Here is your table option at {card['restaurant_name']} on "
+                    f"{card['weekday']} {card['date']} at {card['time']} for {card['party_size']} "
+                    f"({card['status_label']}). Please tap Reserve to confirm."
+                )
+                error_text = None
+                await _save_pending_request(db, guest_id, {})
+        elif missing and slot_filled:
+            reply_text = _next_clarifying_question(pending_state, rest_docs)
+            error_text = None
+
+    # Clear pending state once a table card has been proposed.
+    if table_cards and pending_state.get("intent") == "table_booking":
+        await _save_pending_request(db, guest_id, {})
+
     if error_text or not reply_text:
         fallback_used = True
         if not error_text:
             error_text = "Empty reply from model"
-        if not created_tasks and not created_approvals:
+        if not created_tasks and not created_approvals and not table_cards:
             restricted = match_restricted_action(message)
             if restricted is not None and await is_action_approval_required(db, restricted[0]):
                 action_type, rule_desc = restricted
@@ -1023,27 +1315,52 @@ async def run_guest_agent(
                     proposed_by="agent",
                 )
             else:
-                fallback_title = message.strip()[:80] or "Guest request"
-                fallback_task = await create_task_record(
-                    db,
-                    title=fallback_title,
-                    description=message.strip(),
-                    department="front_desk",
-                    priority="normal",
-                    room=room,
-                    guest_id=guest_id,
-                    created_by="agent",
-                    source="agent",
-                    actor_id="tamam-agent-v1",
-                    actor_role="agent",
-                    actor_type="agent",
-                    audit_note=f"Agent fallback task for room {room}",
-                    feasibility={"check": "none", "result": "agent fallback"},
+                fallback_title, fallback_desc = _summarize_fallback_task(
+                    message=message,
+                    history=history,
+                    pending=pending_state,
                 )
-                created_tasks.append(fallback_task)
+                fifteen_min_ago = datetime.now(UTC) - timedelta(minutes=15)
+                existing_fb = await db["tasks"].find_one(
+                    {
+                        "guest_id": guest_id,
+                        "source": "agent",
+                        "status": {"$in": ["open", "acknowledged", "in_progress"]},
+                        "created_at": {"$gte": fifteen_min_ago},
+                    },
+                    sort=[("created_at", -1)],
+                )
+                if existing_fb is not None:
+                    prev_desc = str(existing_fb.get("description") or "").strip()
+                    new_desc = f"{prev_desc}\n---\nUpdate: {message.strip()}" if prev_desc else fallback_desc
+                    await db["tasks"].update_one(
+                        {"_id": existing_fb["_id"]},
+                        {"$set": {"description": new_desc[:1200], "title": fallback_title, "updated_at": datetime.now(UTC)}},
+                    )
+                    updated_fb = await db["tasks"].find_one({"_id": existing_fb["_id"]}) or existing_fb
+                    created_tasks.append(serialize_task(updated_fb))
+                else:
+                    fallback_task = await create_task_record(
+                        db,
+                        title=fallback_title,
+                        description=fallback_desc,
+                        department="front_desk",
+                        priority="normal",
+                        room=room,
+                        guest_id=guest_id,
+                        created_by="agent",
+                        source="agent",
+                        actor_id="tamam-agent-v1",
+                        actor_role="agent",
+                        actor_type="agent",
+                        audit_note=f"Agent fallback task for room {room}",
+                        feasibility={"check": "none", "result": "agent fallback"},
+                    )
+                    created_tasks.append(fallback_task)
         reply_text = FALLBACK_REPLY
 
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    error_type = _classify_error_type(error_text)
     await db["agent_runs"].insert_one(
         {
             "guest_id": guest_id,
@@ -1057,6 +1374,7 @@ async def run_guest_agent(
             "reply": redact_pii(reply_text),
             "latency_ms": latency_ms,
             "error": error_text,
+            "error_type": error_type,
             "fallback_used": fallback_used,
             "created_at": datetime.now(UTC),
         }

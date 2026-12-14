@@ -1,6 +1,7 @@
 """B6 Deterministic Table Booking Engine for hotel restaurants."""
 
 import hashlib
+import re
 import secrets
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
@@ -95,24 +96,50 @@ def _slot_datetimes(date_str: str, time_str: str, tz: tzinfo) -> tuple[datetime,
     return local_dt, local_dt.astimezone(UTC)
 
 
-async def _resolve_restaurant(db: TenantDatabase, query: str) -> dict[str, Any] | None:
+def _normalize_restaurant_name(value: str) -> str:
+    """Normalize restaurant names for case- and punctuation-insensitive matching."""
+    cleaned = re.sub(r"[^a-z0-9\s]", "", str(value or "").lower())
+    return " ".join(cleaned.split())
+
+
+async def _resolve_restaurant_candidates(db: TenantDatabase, query: str) -> list[dict[str, Any]]:
+    """Resolve matching restaurant documents by id, slug, exact normalized name, or partial match."""
     q = query.strip()
     if not q:
-        return None
+        return []
     try:
         oid = parse_object_id(q)
         doc = await db["restaurants"].find_one({"_id": oid})
         if doc:
-            return doc
+            return [doc]
     except HTTPException:
         pass
     doc = await db["restaurants"].find_one({"slug": q.lower()})
     if doc:
-        return doc
-    cursor = db["restaurants"].find({})
-    async for item in cursor:
-        if str(item.get("name") or "").strip().lower() == q.lower():
-            return item
+        return [doc]
+    q_norm = _normalize_restaurant_name(q)
+    if not q_norm:
+        return []
+    all_items = [item async for item in db["restaurants"].find({}).sort("name", 1)]
+    for item in all_items:
+        if _normalize_restaurant_name(str(item.get("name") or "")) == q_norm:
+            return [item]
+    q_words = set(q_norm.split())
+    partial_matches: list[dict[str, Any]] = []
+    for item in all_items:
+        name_norm = _normalize_restaurant_name(str(item.get("name") or ""))
+        if not name_norm:
+            continue
+        if q_norm in name_norm or name_norm in q_norm or (q_words and q_words.issubset(set(name_norm.split()))):
+            partial_matches.append(item)
+    return partial_matches
+
+
+async def _resolve_restaurant(db: TenantDatabase, query: str) -> dict[str, Any] | None:
+    """Resolve a single restaurant document unambiguously."""
+    candidates = await _resolve_restaurant_candidates(db, query)
+    if len(candidates) == 1:
+        return candidates[0]
     return None
 
 
@@ -276,8 +303,22 @@ async def search_tables(
 
     selected_restaurants = all_restaurants
     if restaurant_query and restaurant_query.strip():
-        matched = await _resolve_restaurant(db, restaurant_query.strip())
-        if not matched:
+        candidates = await _resolve_restaurant_candidates(db, restaurant_query.strip())
+        if len(candidates) > 1:
+            names = [str(c.get("name") or "") for c in candidates]
+            return {
+                "date": target_date.isoformat(),
+                "weekday": target_date.strftime("%A"),
+                "party_size": party_size,
+                "error": f"Multiple restaurants match '{restaurant_query}': {', '.join(names)}. Please ask which one.",
+                "restaurants": [],
+                "alternatives": {
+                    "nearby_times": [],
+                    "other_outlets": names,
+                    "in_room_dining": [r.get("name") for r in all_restaurants if r.get("in_room_dining")],
+                },
+            }
+        if not candidates:
             return {
                 "date": target_date.isoformat(),
                 "weekday": target_date.strftime("%A"),
@@ -290,7 +331,7 @@ async def search_tables(
                     "in_room_dining": [r.get("name") for r in all_restaurants if r.get("in_room_dining")],
                 },
             }
-        selected_restaurants = [matched]
+        selected_restaurants = [candidates[0]]
 
     wk_key = WEEKDAY_KEYS[target_date.weekday()]
     results: list[dict[str, Any]] = []

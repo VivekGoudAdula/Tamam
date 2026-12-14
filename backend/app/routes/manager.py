@@ -617,6 +617,38 @@ async def read_analytics_drilldown(
     return await get_metric_drilldown(db, metric=metric, range_key=range_key)
 
 
+@router.get("/agent-runs")
+async def list_manager_agent_runs(
+    current_user: ManagerUser,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    """Return paginated guest agent runs with error_type for manager inspection."""
+    db = get_user_tenant_db(current_user)
+    total = await db["agent_runs"].count_documents({})
+    docs = await db["agent_runs"].find({}).sort("created_at", -1).skip(skip).limit(limit).to_list(length=limit)
+    items = []
+    for doc in docs:
+        items.append(
+            {
+                "id": str(doc["_id"]),
+                "guest_first_name": doc.get("guest_first_name", "Guest"),
+                "room": doc.get("room", ""),
+                "message": doc.get("message", ""),
+                "model": doc.get("model", ""),
+                "tool_calls": doc.get("tool_calls", []),
+                "tasks_created": doc.get("tasks_created", []),
+                "reply": doc.get("reply", ""),
+                "latency_ms": doc.get("latency_ms", 0),
+                "error": doc.get("error"),
+                "error_type": doc.get("error_type"),
+                "fallback_used": bool(doc.get("fallback_used", False)),
+                "created_at": doc["created_at"].isoformat() if isinstance(doc.get("created_at"), datetime) else str(doc.get("created_at") or ""),
+            }
+        )
+    return {"total": total, "skip": skip, "limit": limit, "items": items}
+
+
 @router.get("/eval/config")
 async def read_eval_config(current_user: ManagerUser) -> dict[str, Any]:
     """Return whether EVAL_ENABLED is active."""

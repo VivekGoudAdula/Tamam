@@ -61,6 +61,7 @@ interface CheckoutProposalCard {
 
 interface ChatMessage {
   id: string;
+  client_message_id?: string | null;
   role: "user" | "assistant";
   content: string;
   tasks_created: ChatTaskChip[];
@@ -68,9 +69,12 @@ interface ChatMessage {
   checkout_cards?: CheckoutProposalCard[];
   channel?: string;
   created_at: string;
+  status?: "sending" | "sent" | "failed";
 }
 
 interface ChatPostResponse {
+  id?: string;
+  client_message_id?: string | null;
   reply: string;
   tasks_created: TaskItem[];
   table_cards?: TableProposalCard[];
@@ -287,8 +291,20 @@ export function GuestPage() {
 
   const loadChat = useCallback(async () => {
     try {
-      const data = await apiRequest<ChatMessage[]>("/guest/chat");
-      setMessages(data);
+      const serverMsgs = await apiRequest<ChatMessage[]>("/guest/chat");
+      setMessages((prev) => {
+        const serverIds = new Set(serverMsgs.map((m) => m.id));
+        const serverClientIds = new Set(
+          serverMsgs.map((m) => m.client_message_id).filter((x): x is string => Boolean(x)),
+        );
+        const normalizedServer = serverMsgs.map((m) => ({ ...m, status: "sent" as const }));
+        const unsyncedLocal = prev.filter((m) => {
+          if (serverIds.has(m.id)) return false;
+          if (m.client_message_id && serverClientIds.has(m.client_message_id)) return false;
+          return m.status === "sending" || m.status === "failed" || m.id.startsWith("reply-");
+        });
+        return [...normalizedServer, ...unsyncedLocal];
+      });
     } catch {
       // 401 handled globally by AuthProvider.
     }
@@ -395,45 +411,98 @@ export function GuestPage() {
     }
   }
 
-  async function sendMessageText(rawText: string) {
+  async function sendMessageText(rawText: string, retryClientMessageId?: string) {
     const text = rawText.trim();
     if (!text || sending) return;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `temp-${Date.now()}`,
-        role: "user",
-        content: text,
-        tasks_created: [],
-        created_at: new Date().toISOString(),
-      },
-    ]);
-    setInput("");
-    if (textareaRef.current) textareaRef.current.style.height = "44px";
-    setSending(true);
-    setChatError(null);
-    try {
-      const res = await apiRequest<ChatPostResponse>("/guest/chat", {
-        method: "POST",
-        body: JSON.stringify({ message: text }),
-      });
+    const clientMsgId =
+      retryClientMessageId ||
+      (typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+    if (retryClientMessageId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.client_message_id === retryClientMessageId || m.id === retryClientMessageId
+            ? { ...m, status: "sending" }
+            : m,
+        ),
+      );
+    } else {
       setMessages((prev) => [
         ...prev,
         {
-          id: `reply-${Date.now()}`,
-          role: "assistant",
-          content: res.reply,
-          tasks_created: res.tasks_created.map((t) => ({ id: t.id, title: t.title })),
-          table_cards: res.table_cards || [],
-          checkout_cards: res.checkout_cards || [],
+          id: clientMsgId,
+          client_message_id: clientMsgId,
+          role: "user",
+          content: text,
+          tasks_created: [],
           created_at: new Date().toISOString(),
+          status: "sending",
         },
       ]);
+      setInput("");
+      if (textareaRef.current) textareaRef.current.style.height = "44px";
+    }
+
+    setSending(true);
+    setChatError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await apiRequest<ChatPostResponse>("/guest/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: text, client_message_id: clientMsgId }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+      setSending(false);
+      setMessages((prev) => {
+        const updated = prev.map((m) =>
+          m.client_message_id === clientMsgId || m.id === clientMsgId
+            ? { ...m, status: "sent" as const }
+            : m,
+        );
+        const replyId = res.id || `reply-${clientMsgId}`;
+        if (updated.some((m) => m.id === replyId)) return updated;
+        return [
+          ...updated,
+          {
+            id: replyId,
+            role: "assistant" as const,
+            content: res.reply,
+            tasks_created: res.tasks_created.map((t) => ({ id: t.id, title: t.title })),
+            table_cards: res.table_cards || [],
+            checkout_cards: res.checkout_cards || [],
+            created_at: new Date().toISOString(),
+            status: "sent" as const,
+          },
+        ];
+      });
+      await loadRequests();
+    } catch {
+      window.clearTimeout(timeoutId);
+      setSending(false);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.client_message_id === clientMsgId || m.id === clientMsgId
+            ? { ...m, status: "failed" }
+            : m,
+        ),
+      );
+    }
+  }
+
+  async function handleCancelRequest(taskId: string) {
+    setBusyTaskId(taskId);
+    setChatError(null);
+    try {
+      await apiRequest(`/guest/requests/${taskId}/cancel`, { method: "POST" });
       await loadRequests();
     } catch (err) {
-      setChatError(err instanceof ApiError ? err.message : "Failed to send message");
+      setChatError(err instanceof ApiError ? err.message : "Failed to cancel request");
     } finally {
-      setSending(false);
+      setBusyTaskId(null);
     }
   }
 
@@ -505,9 +574,7 @@ export function GuestPage() {
 
   const shellSurface = darkTheme ? "bg-navy-950 text-ivory" : "bg-ivory text-ink";
   const cardSurface = darkTheme ? "border-gold-500/25 bg-navy-900 text-ivory" : "border-line bg-white text-ink";
-  const assistantBubble = darkTheme
-    ? "border border-gold-500/40 bg-navy-900 text-ivory"
-    : "border border-gold-500/45 bg-white text-ink";
+  const assistantBubble = "border border-[#C9A24B]/45 bg-navy-950 text-ivory";
 
   const phaseWelcomeLine =
     phase === "pre_arrival"
@@ -758,7 +825,7 @@ export function GuestPage() {
                           dir="auto"
                           className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
                             isUser
-                              ? "rounded-be-sm bg-navy-950 text-ivory"
+                              ? "rounded-be-sm bg-[#C9A24B] font-medium text-navy-950"
                               : `rounded-bs-sm ${assistantBubble}`
                           }`}
                         >
@@ -852,7 +919,19 @@ export function GuestPage() {
                           )}
                         </div>
 
-                        {showTime && (
+                        {isUser && msg.status === "sending" && (
+                          <span className="mt-1 px-1 text-[10px] text-muted">Sending...</span>
+                        )}
+                        {isUser && msg.status === "failed" && (
+                          <button
+                            type="button"
+                            onClick={() => void sendMessageText(msg.content, msg.client_message_id || msg.id)}
+                            className="mt-1 px-1 text-[11px] font-semibold text-danger underline"
+                          >
+                            Not sent. Tap to retry
+                          </button>
+                        )}
+                        {showTime && msg.status !== "failed" && (
                           <span className="mt-1 px-1 text-[10px] text-muted">
                             {new Date(msg.created_at).toLocaleTimeString(locale, {
                               hour: "numeric",
@@ -1010,6 +1089,19 @@ export function GuestPage() {
                           {req.assigned_to_name && <span>Assignee: {req.assigned_to_name.split(" ")[0]}</span>}
                           <span>{formatHotelDateTime(req.created_at, hotelTz, locale)}</span>
                         </div>
+
+                        {req.status === "open" && (
+                          <div className="mt-3 border-t border-line pt-3">
+                            <button
+                              type="button"
+                              disabled={busyTaskId === req.id}
+                              onClick={() => void handleCancelRequest(req.id)}
+                              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-danger/40 bg-danger/10 px-3 text-xs font-semibold text-danger hover:bg-danger/20 disabled:opacity-50"
+                            >
+                              <XCircle className="h-4 w-4" /> Cancel request
+                            </button>
+                          </div>
+                        )}
 
                         {req.verification === "pending" && (
                           <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-3">

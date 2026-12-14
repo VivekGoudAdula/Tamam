@@ -21,6 +21,8 @@ from app.task_service import (
     confirm_guest_task,
     create_task_record,
     format_reopened_reply,
+    parse_object_id,
+    record_audit_event,
     report_guest_issue,
     serialize_task,
 )
@@ -84,9 +86,12 @@ def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
     """Convert a chat_messages document into a JSON-serializable dict."""
     return {
         "id": str(doc["_id"]),
+        "client_message_id": doc.get("client_message_id"),
         "role": doc["role"],
         "content": doc["content"],
         "tasks_created": doc.get("tasks_created", []),
+        "table_cards": doc.get("table_cards", []),
+        "checkout_cards": doc.get("checkout_cards", []),
         "channel": doc.get("channel", "web"),
         "created_at": doc["created_at"].isoformat(),
     }
@@ -301,6 +306,47 @@ async def guest_report_issue(
     return task
 
 
+@router.post("/requests/{task_id}/cancel")
+async def guest_cancel_request(
+    task_id: str,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Allow a guest to cancel their own open (unacknowledged) request."""
+    db = get_user_tenant_db(current_user)
+    oid = parse_object_id(task_id)
+    doc = await db["tasks"].find_one({"_id": oid, "guest_id": current_user.id})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
+    if doc.get("status") != "open":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only open requests that have not been acknowledged can be cancelled.",
+        )
+    now = datetime.now(UTC)
+    await db["tasks"].update_one(
+        {"_id": oid, "guest_id": current_user.id, "status": "open"},
+        {
+            "$set": {
+                "status": "cancelled",
+                "cancel_reason": "Cancelled by guest",
+                "cancelled_at": now,
+                "updated_at": now,
+            }
+        },
+    )
+    await record_audit_event(
+        db,
+        task_id=task_id,
+        event_type="task.cancelled_by_guest",
+        actor_id=current_user.id,
+        actor_role="guest",
+        actor_type="user",
+        details={"title": doc.get("title", "")},
+    )
+    updated = await db["tasks"].find_one({"_id": oid}) or doc
+    return serialize_task(updated)
+
+
 @router.post("/chat")
 async def post_guest_chat(
     payload: GuestChatRequest,
@@ -321,6 +367,28 @@ async def post_guest_chat(
     first_name = current_user.name.strip().split()[0] if current_user.name.strip() else "Guest"
     room = reservation["room_number"]
     message_text = payload.message.strip()
+    client_msg_id = (payload.client_message_id or "").strip() or None
+    if client_msg_id:
+        existing_user = await db["chat_messages"].find_one(
+            {"guest_id": current_user.id, "role": "user", "client_message_id": client_msg_id}
+        )
+        if existing_user is not None:
+            existing_assistant = await db["chat_messages"].find_one(
+                {
+                    "guest_id": current_user.id,
+                    "role": "assistant",
+                    "reply_to_client_message_id": client_msg_id,
+                }
+            )
+            if existing_assistant is not None:
+                return {
+                    "id": str(existing_assistant["_id"]),
+                    "client_message_id": client_msg_id,
+                    "reply": existing_assistant.get("content", ""),
+                    "tasks_created": existing_assistant.get("tasks_created", []),
+                    "table_cards": existing_assistant.get("table_cards", []),
+                    "checkout_cards": existing_assistant.get("checkout_cards", []),
+                }
 
     # Fetch recent chat history for context (never includes other guests).
     history_cursor = (
@@ -349,10 +417,11 @@ async def post_guest_chat(
     assistant_ts = datetime.now(UTC)
     task_chips = [{"id": t["id"], "title": t["title"]} for t in result["tasks_created"]]
 
-    await db["chat_messages"].insert_many(
+    res = await db["chat_messages"].insert_many(
         [
             {
                 "guest_id": current_user.id,
+                "client_message_id": client_msg_id,
                 "role": "user",
                 "content": redact_pii(message_text),
                 "tasks_created": [],
@@ -361,10 +430,12 @@ async def post_guest_chat(
             },
             {
                 "guest_id": current_user.id,
+                "reply_to_client_message_id": client_msg_id,
                 "role": "assistant",
                 "content": redact_pii(result["reply"]),
                 "tasks_created": task_chips,
                 "table_cards": result.get("table_cards", []),
+                "checkout_cards": result.get("checkout_cards", []),
                 "channel": "web",
                 "created_at": assistant_ts,
             },
@@ -372,6 +443,8 @@ async def post_guest_chat(
     )
 
     return {
+        "id": str(res.inserted_ids[1]),
+        "client_message_id": client_msg_id,
         "reply": result["reply"],
         "tasks_created": result["tasks_created"],
         "table_cards": result.get("table_cards", []),

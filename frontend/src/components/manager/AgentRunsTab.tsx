@@ -20,6 +20,7 @@ interface AgentRunItem {
   reply: string;
   latency_ms: number;
   error: string | null;
+  error_type?: string | null;
   fallback_used: boolean;
   created_at: string;
 }
@@ -107,6 +108,7 @@ export function AgentRunsTab() {
                       {run.model}
                     </Badge>
                     <span className="font-mono tabular-nums text-muted">{run.latency_ms} ms</span>
+                    {run.error_type && <Badge tone="danger">{run.error_type}</Badge>}
                     {run.fallback_used && <Badge tone="warning">Fallback</Badge>}
                   </div>
                   <span className="font-mono tabular-nums text-muted">
