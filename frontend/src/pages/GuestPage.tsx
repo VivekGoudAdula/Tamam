@@ -19,11 +19,42 @@ interface ChatTaskChip {
   title: string;
 }
 
+interface TableProposalCard {
+  card_id?: string;
+  type: "table_proposal";
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  date: string;
+  weekday: string;
+  time: string;
+  party_size: number;
+  seats_left: number;
+  approval_needed: boolean;
+  confirmation_mode: string;
+  cancel_cutoff_hours: number;
+}
+
+interface CheckoutProposalCard {
+  type: "checkout_proposal";
+  room_number: string;
+  check_out_time: string;
+  status: string;
+  balance: {
+    currency: string;
+    total_amount: number;
+    amount_paid: number;
+    balance_remaining: number;
+  };
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   tasks_created: ChatTaskChip[];
+  table_cards?: TableProposalCard[];
+  checkout_cards?: CheckoutProposalCard[];
   channel?: string;
   created_at: string;
 }
@@ -31,6 +62,8 @@ interface ChatMessage {
 interface ChatPostResponse {
   reply: string;
   tasks_created: TaskItem[];
+  table_cards?: TableProposalCard[];
+  checkout_cards?: CheckoutProposalCard[];
 }
 
 type ReplyLanguage = "en" | "ar" | "hi" | "ru";
@@ -98,6 +131,14 @@ export function GuestPage() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [requests, setRequests] = useState<TaskItem[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [reservingCardId, setReservingCardId] = useState<string | null>(null);
+  const [reservedCardIds, setReservedCardIds] = useState<Record<string, string>>({});
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [checkoutDone, setCheckoutDone] = useState<{
+    room_number: string;
+    balance: { currency: string; amount_paid: number; balance_remaining: number };
+    feedback_token?: string | null;
+  } | null>(null);
   const [stayInfo, setStayInfo] = useState<{
     stay_status: string;
     booking_code: string;
@@ -238,6 +279,8 @@ export function GuestPage() {
         role: "assistant",
         content: res.reply,
         tasks_created: res.tasks_created.map((t) => ({ id: t.id, title: t.title })),
+        table_cards: res.table_cards || [],
+        checkout_cards: res.checkout_cards || [],
         created_at: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
@@ -252,6 +295,51 @@ export function GuestPage() {
   async function handleSend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await sendMessageText(input);
+  }
+
+  async function handleReserveTableCard(card: TableProposalCard) {
+    const cid = card.card_id || `${card.restaurant_id}-${card.date}-${card.time}`;
+    if (reservingCardId || reservedCardIds[cid]) return;
+    setReservingCardId(cid);
+    setChatError(null);
+    try {
+      const booked = await apiRequest<{ code: string; status: string }>("/guest/table-bookings", {
+        method: "POST",
+        body: JSON.stringify({
+          restaurant_id: card.restaurant_id,
+          date: card.date,
+          time: card.time,
+          party_size: card.party_size,
+          notes: "",
+        }),
+      });
+      setReservedCardIds((prev) => ({ ...prev, [cid]: `${booked.code} (${booked.status})` }));
+      await loadChat();
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not reserve table");
+    } finally {
+      setReservingCardId(null);
+    }
+  }
+
+  async function handleGuestCheckout() {
+    if (checkingOut) return;
+    setCheckingOut(true);
+    setChatError(null);
+    try {
+      const res = await apiRequest<{
+        room_number: string;
+        balance: { currency: string; amount_paid: number; balance_remaining: number };
+        feedback_token?: string | null;
+      }>("/guest/checkout", { method: "POST" });
+      setCheckoutDone(res);
+      setStayInfo((prev) => (prev ? { ...prev, stay_status: "checked_out" } : prev));
+      await loadChat();
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not complete check-out");
+    } finally {
+      setCheckingOut(false);
+    }
   }
 
   return (
@@ -277,6 +365,16 @@ export function GuestPage() {
             </div>
 
             <div className="flex items-center gap-2">
+              {stayInfo && stayInfo.stay_status !== "upcoming" && stayInfo.stay_status !== "checked_out" && (
+                <button
+                  type="button"
+                  disabled={checkingOut}
+                  onClick={() => void handleGuestCheckout()}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-gold-500/50 bg-gold-500 px-3 text-xs font-semibold text-navy-950 transition hover:bg-gold-400 disabled:opacity-50"
+                >
+                  {checkingOut ? "Checking out..." : "Check out"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={logout}
@@ -348,6 +446,29 @@ export function GuestPage() {
         {chatError && (
           <div className="px-4 pt-3">
             <Toast tone="danger" message={chatError} />
+          </div>
+        )}
+
+        {(checkoutDone || stayInfo?.stay_status === "checked_out") && (
+          <div className="mx-4 mt-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs text-navy-950">
+            <div className="font-display text-lg font-semibold text-navy-950">
+              Thank you for staying with us!
+            </div>
+            {checkoutDone && (
+              <div className="mt-1 text-muted">
+                Room {checkoutDone.room_number} checked out · Paid: {checkoutDone.balance.currency}{" "}
+                {checkoutDone.balance.amount_paid} · Balance due: {checkoutDone.balance.currency}{" "}
+                {checkoutDone.balance.balance_remaining}
+              </div>
+            )}
+            {checkoutDone?.feedback_token && (
+              <a
+                href={`/f/${checkoutDone.feedback_token}`}
+                className="mt-2 inline-block font-semibold text-gold-700 underline"
+              >
+                Share your feedback
+              </a>
+            )}
           </div>
         )}
 
@@ -446,6 +567,79 @@ export function GuestPage() {
                                 <CheckCircle2 className="h-3 w-3 text-success" />
                                 <span>{chip.title}</span>
                               </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {!isUser && msg.table_cards && msg.table_cards.length > 0 && (
+                          <div className="mt-2.5 space-y-2 border-t border-line pt-2">
+                            {msg.table_cards.map((tc, idx) => {
+                              const cid = tc.card_id || `${tc.restaurant_id}-${tc.date}-${tc.time}-${idx}`;
+                              const bookedLabel = reservedCardIds[cid];
+                              return (
+                                <div
+                                  key={cid}
+                                  className="rounded-xl border border-gold-500/50 bg-sand/70 p-3 text-xs text-navy-950"
+                                >
+                                  <div className="font-display text-base font-semibold">
+                                    {tc.restaurant_name}
+                                  </div>
+                                  <div className="mt-0.5 text-muted">
+                                    {tc.weekday} {tc.date} · {tc.time} · {tc.party_size} guests
+                                  </div>
+                                  <div className="mt-1 text-[11px] font-medium text-gold-700">
+                                    {tc.confirmation_mode}
+                                  </div>
+                                  {bookedLabel ? (
+                                    <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-success">
+                                      <CheckCircle2 className="h-3.5 w-3.5" /> Reserved: {bookedLabel}
+                                    </div>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="mt-2 w-full"
+                                      disabled={reservingCardId === cid}
+                                      onClick={() => void handleReserveTableCard(tc)}
+                                    >
+                                      {reservingCardId === cid ? "Reserving..." : "Reserve"}
+                                    </Button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {!isUser && msg.checkout_cards && msg.checkout_cards.length > 0 && (
+                          <div className="mt-2.5 space-y-2 border-t border-line pt-2">
+                            {msg.checkout_cards.map((cc, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-xl border border-gold-500/50 bg-sand/70 p-3 text-xs text-navy-950"
+                              >
+                                <div className="font-display text-base font-semibold">
+                                  Check out · Room {cc.room_number}
+                                </div>
+                                <div className="mt-0.5 text-muted">
+                                  Standard check-out time: {cc.check_out_time}
+                                </div>
+                                <div className="mt-1 text-[11px] text-navy-900">
+                                  Paid: {cc.balance.currency} {cc.balance.amount_paid} · Balance due:{" "}
+                                  {cc.balance.currency} {cc.balance.balance_remaining}
+                                </div>
+                                {stayInfo?.stay_status !== "checked_out" && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    className="mt-2 w-full"
+                                    disabled={checkingOut}
+                                    onClick={() => void handleGuestCheckout()}
+                                  >
+                                    {checkingOut ? "Checking out..." : "Confirm check out"}
+                                  </Button>
+                                )}
+                              </div>
                             ))}
                           </div>
                         )}

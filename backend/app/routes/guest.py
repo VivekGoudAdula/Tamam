@@ -1,6 +1,6 @@
 """Guest request and AI chat endpoints for the logged-in guest."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
@@ -31,18 +31,26 @@ VALID_REPLY_LANGUAGES = {"en", "ar", "hi", "ru"}
 
 
 async def _get_active_reservation(db: Any, current_user: UserOut) -> dict[str, Any] | None:
-    """Resolve the active reservation for a stay-bound guest (or eval user fallback)."""
+    """Resolve the active reservation for a stay-bound guest (including 2h post-checkout window)."""
+    allowed = ACTIVE_STAY_STATUSES | {"checked_out"}
     try:
         res_doc = await db["reservations"].find_one({"_id": ObjectId(current_user.id)})
     except Exception:
         res_doc = None
     if res_doc is None:
         res_doc = await db["reservations"].find_one(
-            {"guest_email": current_user.email, "status": {"$in": list(ACTIVE_STAY_STATUSES)}}
+            {"guest_email": current_user.email, "status": {"$in": list(allowed)}}
         )
-    if res_doc is None or res_doc.get("status") not in ACTIVE_STAY_STATUSES:
+    if res_doc is None or res_doc.get("status") not in allowed:
         return None
-    if datetime.now(UTC) > compute_stay_expiry(res_doc["check_out"]):
+    now = datetime.now(UTC)
+    if res_doc.get("status") == "checked_out":
+        co_at = res_doc.get("checked_out_at")
+        if isinstance(co_at, datetime):
+            co_utc = co_at.replace(tzinfo=UTC) if co_at.tzinfo is None else co_at.astimezone(UTC)
+            if now <= co_utc + timedelta(hours=2):
+                return res_doc
+    if now > compute_stay_expiry(res_doc["check_out"]):
         return None
     return res_doc
 
@@ -258,6 +266,7 @@ async def post_guest_chat(
                 "role": "assistant",
                 "content": redact_pii(result["reply"]),
                 "tasks_created": task_chips,
+                "table_cards": result.get("table_cards", []),
                 "channel": "web",
                 "created_at": assistant_ts,
             },
@@ -267,6 +276,8 @@ async def post_guest_chat(
     return {
         "reply": result["reply"],
         "tasks_created": result["tasks_created"],
+        "table_cards": result.get("table_cards", []),
+        "checkout_cards": result.get("checkout_cards", []),
     }
 
 
@@ -306,3 +317,106 @@ async def update_guest_language(
         {"$set": {"reply_language": payload.reply_language}},
     )
     return {"reply_language": payload.reply_language}
+
+
+@router.post("/table-bookings", status_code=status.HTTP_201_CREATED)
+async def create_in_stay_table_booking(
+    payload: Any,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Commit a 1-click in-stay restaurant table booking using the active stay session."""
+    from app.platform import get_hotel_by_id
+    from app.schemas import GuestTableBookingCreateRequest
+    from app.table_booking_service import create_table_booking
+
+    req = GuestTableBookingCreateRequest.model_validate(payload)
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active stay reservation found",
+        )
+    reply_language = await _resolve_reply_language(db, current_user)
+    raw_db = db_manager.get_database()
+    hotel_doc = await get_hotel_by_id(raw_db, current_user.hotel_id or "") or {}
+    return await create_table_booking(
+        db,
+        hotel_doc,
+        restaurant_id=req.restaurant_id,
+        date_str=req.date,
+        time_str=req.time,
+        party_size=req.party_size,
+        guest_name=current_user.name,
+        guest_email=current_user.email or "",
+        guest_phone="",
+        notes=req.notes,
+        source="in_stay",
+        reservation_id=str(reservation["_id"]),
+        guest_id=current_user.id,
+        room_number=reservation.get("room_number", ""),
+        language=reply_language,
+        actor=current_user.id,
+    )
+
+
+@router.get("/table-bookings")
+async def list_in_stay_table_bookings(current_user: GuestUser) -> list[dict[str, Any]]:
+    """List table bookings belonging to the logged-in guest."""
+    from app.table_booking_service import serialize_table_booking
+
+    db = get_user_tenant_db(current_user)
+    cursor = db["table_bookings"].find({"guest_id": current_user.id}).sort("created_at", -1)
+    return [serialize_table_booking(doc, mask_contact=False) async for doc in cursor]
+
+
+@router.get("/checkout-summary")
+async def get_guest_checkout_summary(current_user: GuestUser) -> dict[str, Any]:
+    """Return checkout eligibility, balance summary, and feedback token if checked out."""
+    from app.checkout_feedback_service import compute_stay_balance
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+    from app.security import unseal_token
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+    balance = await compute_stay_balance(db, reservation)
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    fb_doc = await db["feedback_requests"].find_one({"reservation_id": str(reservation["_id"])})
+    fb_token = None
+    if fb_doc and fb_doc.get("token_sealed"):
+        try:
+            fb_token = unseal_token(fb_doc["token_sealed"])
+        except Exception:
+            fb_token = None
+    return {
+        "status": reservation.get("status", "in_house"),
+        "room_number": reservation.get("room_number", ""),
+        "check_out_time": hotel_doc.get("check_out_time", "12:00"),
+        "balance": balance,
+        "feedback_token": fb_token,
+    }
+
+
+@router.post("/checkout")
+async def guest_self_checkout(current_user: GuestUser) -> dict[str, Any]:
+    """Commit guest self-checkout from the stay app."""
+    from app.checkout_feedback_service import perform_checkout
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    return await perform_checkout(
+        db,
+        hotel_doc,
+        reservation,
+        source="guest",
+        actor_id=current_user.id,
+        actor_role="guest",
+    )

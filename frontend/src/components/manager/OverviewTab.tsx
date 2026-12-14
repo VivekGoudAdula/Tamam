@@ -84,6 +84,12 @@ interface AnalyticsData {
     }[];
   };
   tasks_per_hour: { hour_key: string; label: string; count: number }[];
+  covers_today?: number;
+  feedback_kpis?: {
+    average_rating: number | null;
+    submitted_count: number;
+    response_rate_pct: number;
+  };
 }
 
 interface DrilldownResponse {
@@ -263,11 +269,13 @@ function KpiCard({
       type="button"
       title={metricObj.definition}
       onClick={onClick}
-      className={`rounded-2xl border bg-white p-4 text-left transition duration-200 hover:border-gold-500 ${glowClass}`}
+      className={`overflow-hidden rounded-2xl border bg-white p-4 text-left transition duration-200 hover:border-gold-500 ${glowClass}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted">{label}</span>
-        <MiniSparkline points={sparkPoints} color={sparkColor} />
+        <span className="truncate text-xs text-muted">{label}</span>
+        <span className="shrink-0">
+          <MiniSparkline points={sparkPoints} color={sparkColor} />
+        </span>
       </div>
       <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-navy-950">
         {fmtNum(display, suffix)}
@@ -360,16 +368,38 @@ export function OverviewTab() {
       )}
 
       {!data ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {Array.from({ length: 6 }).map((_, i) => (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
             <Skeleton key={i} className="h-24 w-full" />
           ))}
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {(
               [
+                [
+                  "Guest rating",
+                  {
+                    metric: "feedback.average_rating",
+                    value: data.feedback_kpis?.average_rating ?? null,
+                    definition: "Average post-checkout guest rating (1–5).",
+                  },
+                  "/5",
+                  "gold",
+                  `${data.feedback_kpis?.submitted_count ?? 0} reviews`,
+                ],
+                [
+                  "Covers today",
+                  {
+                    metric: "dining.covers_today",
+                    value: data.covers_today ?? 0,
+                    definition: "Confirmed, seated, and completed restaurant covers booked for today.",
+                  },
+                  "",
+                  "gold",
+                  "Dining covers",
+                ],
                 [
                   "Open now",
                   data.requests.open_now,

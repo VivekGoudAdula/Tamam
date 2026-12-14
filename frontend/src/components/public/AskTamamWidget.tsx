@@ -4,6 +4,9 @@ import { useNavigate } from "react-router-dom";
 import { API_URL } from "../../lib/api";
 
 interface ProposalCard {
+  type?: "room_proposal" | "table_proposal";
+  card_id?: string;
+  // Room proposal fields
   room_type: string;
   photo_id: string | null;
   check_in: string;
@@ -22,6 +25,15 @@ interface ProposalCard {
   policy_text: string;
   preferences: Record<string, boolean>;
   preference_results: Record<string, string>;
+  // Table proposal fields
+  restaurant_id?: string;
+  restaurant_name?: string;
+  cuisine?: string;
+  date?: string;
+  weekday?: string;
+  time?: string;
+  party_size?: number;
+  confirmation_mode?: string;
 }
 
 interface SessionBookingState {
@@ -136,6 +148,18 @@ export function AskTamamWidget({
 
   // Inline details form state
   const [activeProposal, setActiveProposal] = useState<ProposalCard | null>(null);
+  const [activeTableProposal, setActiveTableProposal] = useState<ProposalCard | null>(null);
+  const [tableNotes, setTableNotes] = useState("");
+  const [tableBookedResult, setTableBookedResult] = useState<{
+    code: string;
+    status: string;
+    restaurant_name: string;
+    date: string;
+    time: string;
+    token?: string;
+  } | null>(null);
+  const [tableSubmitting, setTableSubmitting] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(null);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
@@ -291,6 +315,45 @@ export function AskTamamWidget({
     }
   }
 
+  async function submitTableForm(e: FormEvent) {
+    e.preventDefault();
+    if (!activeTableProposal || tableSubmitting) return;
+    setTableSubmitting(true);
+    setTableError(null);
+    try {
+      const sessionId = getOrCreateSessionId(slug);
+      const res = await fetch(`${API_URL}/public/hotels/${encodeURIComponent(slug)}/table-bookings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          restaurant_id: activeTableProposal.restaurant_id,
+          date: activeTableProposal.date,
+          time: activeTableProposal.time,
+          party_size: activeTableProposal.party_size || 2,
+          name: guestName,
+          email: guestEmail,
+          phone: guestPhone,
+          notes: tableNotes,
+          consent,
+          website,
+          language,
+          source: "concierge",
+          concierge_session_id: sessionId,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error((body as { detail?: string }).detail || "Unable to reserve table");
+      }
+      setTableBookedResult(body);
+      setActiveTableProposal(null);
+    } catch (err) {
+      setTableError(err instanceof Error ? err.message : "Unable to reserve table");
+    } finally {
+      setTableSubmitting(false);
+    }
+  }
+
   async function handleEmailLink() {
     if (!bookingToken) return;
     setEmailLinkMsg(null);
@@ -402,11 +465,36 @@ export function AskTamamWidget({
                   {turn.content}
                 </div>
 
-                {turn.cards?.map((card, cIdx) => (
-                  <div
-                    key={cIdx}
-                    className="mt-2 w-full overflow-hidden rounded-xl border border-gold-500/35 bg-navy-950 text-xs"
-                  >
+                {turn.cards?.map((card, cIdx) =>
+                  card.type === "table_proposal" ? (
+                    <div
+                      key={cIdx}
+                      className="mt-2 w-full overflow-hidden rounded-xl border border-gold-500/35 bg-navy-950 p-3 text-xs"
+                    >
+                      <div className="font-display text-base font-semibold text-ivory">
+                        {card.restaurant_name}
+                      </div>
+                      <div className="text-[11px] text-gold-300">
+                        {card.weekday} {card.date} · {card.time} · {card.party_size} guests
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">{card.confirmation_mode}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTableProposal(card);
+                          setTableError(null);
+                          setTableBookedResult(null);
+                        }}
+                        className="mt-2.5 w-full rounded-full bg-gold-500 py-2 text-xs font-semibold text-navy-950 transition hover:bg-gold-400"
+                      >
+                        Reserve
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      key={cIdx}
+                      className="mt-2 w-full overflow-hidden rounded-xl border border-gold-500/35 bg-navy-950 text-xs"
+                    >
                     {card.photo_id && (
                       <img
                         src={`${API_URL}/public/photos/${encodeURIComponent(card.photo_id)}?size=thumb`}
@@ -488,7 +576,8 @@ export function AskTamamWidget({
                       </button>
                     </div>
                   </div>
-                ))}
+                  ),
+                )}
 
                 {turn.showLeadForm && (
                   <button
@@ -501,6 +590,101 @@ export function AskTamamWidget({
                 )}
               </div>
             ))}
+
+            {/* Inline Table Reservation Form (never sent to LLM) */}
+            {activeTableProposal && (
+              <form
+                onSubmit={(e) => void submitTableForm(e)}
+                className="space-y-2.5 rounded-xl border border-gold-500/45 bg-navy-950 p-3 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-gold-300">
+                    Reserve {activeTableProposal.restaurant_name} ({activeTableProposal.time})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTableProposal(null)}
+                    className="text-slate-400 hover:text-ivory"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="Full name *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="email"
+                  required
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                  placeholder="Email address *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="tel"
+                  required
+                  minLength={5}
+                  value={guestPhone}
+                  onChange={(e) => setGuestPhone(e.target.value)}
+                  placeholder="Phone number *"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <input
+                  type="text"
+                  value={tableNotes}
+                  onChange={(e) => setTableNotes(e.target.value)}
+                  placeholder="Allergies / occasion (optional)"
+                  className="w-full rounded-lg border border-gold-500/25 bg-navy-900 px-2.5 py-1.5 text-xs text-ivory"
+                />
+                <label className="flex items-start gap-2 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    required
+                    checked={consent}
+                    onChange={(e) => setConsent(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>I consent to share my contact details for this reservation.</span>
+                </label>
+                {tableError && <p className="text-[11px] text-red-300">{tableError}</p>}
+                <button
+                  type="submit"
+                  disabled={tableSubmitting}
+                  className="w-full rounded-full bg-gold-500 py-2 text-xs font-semibold text-navy-950"
+                >
+                  {tableSubmitting ? "Reserving..." : "Confirm reservation"}
+                </button>
+              </form>
+            )}
+
+            {tableBookedResult && (
+              <div className="space-y-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                <div className="font-semibold">
+                  {tableBookedResult.status === "confirmed"
+                    ? "Table confirmed!"
+                    : "Request received — restaurant will confirm."}
+                </div>
+                <div>
+                  {tableBookedResult.restaurant_name} · {tableBookedResult.date} at{" "}
+                  {tableBookedResult.time} · Code: {tableBookedResult.code}
+                </div>
+                {tableBookedResult.token && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/t/${tableBookedResult.token}`)}
+                    className="text-gold-300 underline"
+                  >
+                    Manage reservation
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Inline Guest Details Form (never sent to LLM) */}
             {activeProposal && (

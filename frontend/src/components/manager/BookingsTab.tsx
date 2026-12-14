@@ -146,7 +146,10 @@ export function BookingsTab() {
     }
   }
 
-  async function runBookingUtility(endpoint: "resend-confirmation" | "regenerate-links", msg: string) {
+  async function runBookingUtility(
+    endpoint: "resend-confirmation" | "regenerate-links" | "checkout" | "settle-balance",
+    msg: string,
+  ) {
     if (!detail) return;
     setActing(true);
     setActionError(null);
@@ -155,7 +158,11 @@ export function BookingsTab() {
         `/manager/bookings/${detail.booking.id}/${endpoint}`,
         { method: "POST" },
       );
-      setDetail(res);
+      if (endpoint === "checkout" || endpoint === "settle-balance") {
+        await openDetail(detail.booking.id);
+      } else {
+        setDetail(res);
+      }
       setToast(msg);
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : "Action failed");
@@ -442,16 +449,37 @@ export function BookingsTab() {
                     Cancel booking
                   </Button>
                   {detail.booking.status === "confirmed" && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={acting}
-                      onClick={() =>
-                        void runBookingUtility("resend-confirmation", "Confirmation email queued.")
-                      }
-                    >
-                      Resend confirmation
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={acting}
+                        onClick={() =>
+                          void runBookingUtility("resend-confirmation", "Confirmation email queued.")
+                        }
+                      >
+                        Resend confirmation
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={acting}
+                        onClick={() =>
+                          void runBookingUtility("checkout", "Guest checked out and turnover task created.")
+                        }
+                      >
+                        Check out guest
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={acting}
+                        onClick={() =>
+                          void runBookingUtility("settle-balance", "Balance marked settled at front desk.")
+                        }
+                      >
+                        Settle balance
+                      </Button>
+                    </>
                   )}
                   <Button
                     size="sm"
