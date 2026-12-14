@@ -40,6 +40,7 @@ const ACTION_LABELS: Record<string, string> = {
   "platform.manager_resent": "Invite resent",
   "platform.manager_status_changed": "Manager status updated",
   "platform.support_view_opened": "Support view opened",
+  "platform.hotel_modules_updated": "Modules updated",
 };
 
 /**
@@ -68,6 +69,13 @@ interface HotelRow {
   tasks_30d?: number;
   median_ack_min?: number | null;
   last_activity?: string | null;
+  modules?: {
+    core: boolean;
+    booking: boolean;
+    tables: boolean;
+    feedback: boolean;
+    leads_concierge: boolean;
+  };
 }
 
 interface PlatformOverview {
@@ -736,6 +744,58 @@ export function PlatformPage() {
                 </Button>
               </a>
             )}
+
+            <div className="space-y-2 rounded-xl border border-gold-500/25 bg-navy-950/70 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-300">
+                Enabled Modules
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input type="checkbox" checked disabled />
+                  <span>Core (always on)</span>
+                </label>
+                {(
+                  [
+                    ["booking", "Booking & Payments"],
+                    ["tables", "Table Bookings"],
+                    ["feedback", "Guest Feedback"],
+                    ["leads_concierge", "Ask Tamam & Leads"],
+                  ] as const
+                ).map(([key, label]) => {
+                  const mods = detail.hotel.modules || {
+                    core: true,
+                    booking: false,
+                    tables: false,
+                    feedback: false,
+                    leads_concierge: false,
+                  };
+                  return (
+                    <label key={key} className="flex cursor-pointer items-center gap-2 text-ivory">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(mods[key])}
+                        onChange={async (e) => {
+                          const next = { ...mods, [key]: e.target.checked };
+                          await apiRequest(`/platform/hotels/${detail.hotel.id}/modules`, {
+                            method: "PUT",
+                            body: JSON.stringify({
+                              booking: next.booking,
+                              tables: next.tables,
+                              feedback: next.feedback,
+                              leads_concierge: next.leads_concierge,
+                            }),
+                          });
+                          setToast(`Updated ${label} for ${detail.hotel.name}.`);
+                          await openHotelDetail(detail.hotel.id);
+                          await loadAll();
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
 
             {credBanner && (
               <div className="rounded-xl border border-gold-500/50 bg-navy-950 p-3">

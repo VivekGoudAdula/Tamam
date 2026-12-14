@@ -523,6 +523,10 @@ async def handle_cashfree_webhook(
     hotel_doc = await get_hotel_by_id(raw_db, hotel_id)
     if hotel_doc is None:
         return {"status": "ignored"}
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["booking"]:
+        return {"status": "skipped", "reason": "booking module disabled"}
     tdb = tenant_db(raw_db, hotel_id)
 
     order_block = data.get("order") if isinstance(data.get("order"), dict) else {}

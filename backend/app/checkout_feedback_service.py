@@ -452,7 +452,12 @@ async def process_checkout_and_feedback_tick(
             except Exception as exc:
                 logger.warning("Auto-checkout failed for reservation %s: %s", res.get("_id"), exc)
 
-    # 2. Expire feedback_requests after 14 days
+    # 2. Feedback emails/reminders/expiry only run when feedback module is enabled
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["feedback"]:
+        return
+
     await db["feedback_requests"].update_many(
         {"status": {"$in": ["pending_send", "sent", "opened"]}, "expires_at": {"$lte": now}},
         {"$set": {"status": "expired", "updated_at": now}},
@@ -526,6 +531,10 @@ async def _find_feedback_by_token(
     hid = str(fb["hotel_id"])
     hotel_doc = await raw_db["hotels"].find_one({"_id": parse_object_id(hid, "Hotel"), "status": "active"})
     if not hotel_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback link not found.")
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["feedback"]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback link not found.")
     tdb = tenant_db(raw_db, hid)
     now = datetime.now(UTC)

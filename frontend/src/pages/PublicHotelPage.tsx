@@ -62,6 +62,13 @@ interface PublicHotelData {
   room_types: PublicRoomType[];
   restaurants: PublicRestaurant[];
   info_entries: PublicInfoEntry[];
+  modules?: {
+    core: boolean;
+    booking: boolean;
+    tables: boolean;
+    feedback: boolean;
+    leads_concierge: boolean;
+  };
 }
 
 interface AvailabilityRoomResult extends AvailableRoomOption {
@@ -507,6 +514,7 @@ export function PublicHotelPage() {
       </section>
 
       {/* Sticky Availability Search Bar */}
+      {hotel.modules?.booking !== false && (
       <div className="sticky top-0 z-20 border-b border-gold-500/20 bg-navy-950/90 backdrop-blur-md">
         <div className="mx-auto grid max-w-6xl grid-cols-2 gap-2 px-4 py-3 sm:grid-cols-5 sm:items-end sm:gap-3 sm:px-6">
           <div>
@@ -574,6 +582,7 @@ export function PublicHotelPage() {
           </div>
         )}
       </div>
+      )}
 
       <main className="mx-auto max-w-6xl space-y-14 px-4 py-12 sm:px-6">
         {/* About + Gallery Strip */}
@@ -771,6 +780,7 @@ export function PublicHotelPage() {
                     <h3 className="mt-2 font-display text-2xl font-semibold text-ivory">{rest.name}</h3>
                     <p className="mt-2 text-xs text-slate-300">{summarizeHours(rest.opening_hours)}</p>
                   </div>
+                  {hotel.modules?.tables !== false && (
                   <Button
                     type="button"
                     size="sm"
@@ -784,6 +794,7 @@ export function PublicHotelPage() {
                   >
                     Reserve a table
                   </Button>
+                  )}
                 </Card>
               ))}
             </div>
@@ -1057,6 +1068,8 @@ export function PublicHotelPage() {
         holdMinutes={availability?.hold_minutes || 15}
       />
 
+      {hotel.modules?.leads_concierge !== false && (
+      <>
       <LeadEnquiryModal
         open={leadOpen}
         onClose={() => setLeadOpen(false)}
@@ -1077,6 +1090,8 @@ export function PublicHotelPage() {
           setLeadOpen(true);
         }}
       />
+      </>
+      )}
     </div>
   );
 }

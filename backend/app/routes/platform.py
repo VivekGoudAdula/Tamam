@@ -176,6 +176,44 @@ async def platform_update_hotel(
     return updated or {}
 
 
+@router.put("/platform/hotels/{hotel_id}/modules")
+async def platform_update_hotel_modules(
+    hotel_id: str,
+    payload: Any,
+    current_user: SuperAdminUser,
+) -> dict[str, Any]:
+    """Enable or disable optional modules for one hotel (audited; core stays on)."""
+    from app.platform import resolve_hotel_modules
+    from app.schemas import HotelModulesUpdateRequest
+
+    db = db_manager.get_database()
+    existing = await _get_hotel_or_404(db, hotel_id)
+    req = HotelModulesUpdateRequest.model_validate(payload)
+    before = resolve_hotel_modules(existing)
+    new_modules = {
+        "core": True,
+        "booking": req.booking,
+        "tables": req.tables,
+        "feedback": req.feedback,
+        "leads_concierge": req.leads_concierge,
+    }
+    updated = await update_hotel_record(db, hotel_id, {"modules": new_modules})
+    changes = [
+        f"{k}: {before.get(k)} -> {new_modules[k]}"
+        for k in ("booking", "tables", "feedback", "leads_concierge")
+        if before.get(k) != new_modules[k]
+    ]
+    await record_platform_audit(
+        db,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="platform.hotel_modules_updated",
+        target_hotel_id=hotel_id,
+        note="; ".join(changes) if changes else "No module changes",
+    )
+    return updated or {}
+
+
 @router.post("/platform/hotels/{hotel_id}/suspend")
 async def platform_suspend_hotel(
     hotel_id: str,

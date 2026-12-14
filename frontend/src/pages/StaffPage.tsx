@@ -13,6 +13,7 @@ import {
   Power,
   RotateCcw,
   ShieldAlert,
+  WifiOff,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, EmptyState, Input, Modal, Skeleton, Toast } from "../components/ui";
@@ -137,6 +138,10 @@ export function StaffPage() {
   const [hideEnglish, setHideEnglish] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [staffTab, setStaffTab] = useState<"tasks" | "history">("tasks");
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [newPass, setNewPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
@@ -156,9 +161,30 @@ export function StaffPage() {
     try {
       const data = await apiRequest<TaskItem[]>("/tasks");
       setTasks(data);
+      try {
+        localStorage.setItem("tamam_staff_tasks_cache", JSON.stringify(data));
+      } catch {
+        // Ignore storage quota errors.
+      }
     } catch {
-      // 401 handled globally by AuthProvider.
+      try {
+        const cached = localStorage.getItem("tamam_staff_tasks_cache");
+        if (cached) setTasks(JSON.parse(cached) as TaskItem[]);
+      } catch {
+        // Ignore cache parse errors.
+      }
     }
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, []);
 
   const loadAvailability = useCallback(async () => {
@@ -283,13 +309,8 @@ export function StaffPage() {
   }
 
   const sortedTasks = useMemo(() => {
-    return [...tasks].sort((a, b) => {
-      const aDone = a.status === "completed" || a.status === "cancelled";
-      const bDone = b.status === "completed" || b.status === "cancelled";
-      if (aDone !== bDone) {
-        return aDone ? 1 : -1;
-      }
-
+    const active = tasks.filter((t) => t.status !== "completed" && t.status !== "cancelled");
+    return [...active].sort((a, b) => {
       const aOverdue = isTaskOverdue(a);
       const bOverdue = isTaskOverdue(b);
       if (aOverdue !== bOverdue) {
@@ -302,6 +323,15 @@ export function StaffPage() {
       }
 
       return new Date(a.ack_due_at).getTime() - new Date(b.ack_due_at).getTime();
+    });
+  }, [tasks]);
+
+  const todayHistory = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    return tasks.filter((t) => {
+      if (t.status !== "completed" && t.status !== "cancelled") return false;
+      const dt = new Date(t.completed_at || t.created_at);
+      return dt.toDateString() === todayStr;
     });
   }, [tasks]);
 
@@ -421,7 +451,7 @@ export function StaffPage() {
               </span>
               <div className="min-w-0">
                 <span className="font-display text-lg font-semibold tracking-wide text-gold-300">
-                  Al Noor Grand Dubai
+                  {user?.hotel_name ?? "Tamam Hotel"}
                 </span>
                 <p className="mt-0.5 truncate text-xs text-ivory/80">
                   {user?.name ?? "Staff"} ·{" "}
@@ -597,20 +627,68 @@ export function StaffPage() {
 
           {error && <Toast tone="danger" message={error} />}
 
+          {isOffline && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/15 px-3 py-2 text-xs text-ink">
+              <span className="flex items-center gap-1.5 font-medium">
+                <WifiOff className="h-4 w-4 text-warning" />
+                Offline — showing cached tasks.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void loadTasks();
+                  void loadAvailability();
+                }}
+                className="min-h-[36px] rounded-lg border border-warning/40 px-2.5 font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-navy-900 p-1">
+            <button
+              type="button"
+              onClick={() => setStaffTab("tasks")}
+              className={`min-h-[44px] rounded-lg text-xs font-semibold transition ${
+                staffTab === "tasks"
+                  ? "bg-gold-500 text-navy-950 shadow-sm"
+                  : "text-ivory/80 hover:text-ivory"
+              }`}
+            >
+              My tasks ({sortedTasks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStaffTab("history")}
+              className={`min-h-[44px] rounded-lg text-xs font-semibold transition ${
+                staffTab === "history"
+                  ? "bg-gold-500 text-navy-950 shadow-sm"
+                  : "text-ivory/80 hover:text-ivory"
+              }`}
+            >
+              Today&apos;s history ({todayHistory.length})
+            </button>
+          </div>
+
           {loadingInitial ? (
             <div className="space-y-3">
               <Skeleton className="h-44 w-full rounded-2xl" />
               <Skeleton className="h-44 w-full rounded-2xl" />
               <Skeleton className="h-36 w-full rounded-2xl" />
             </div>
-          ) : sortedTasks.length === 0 ? (
+          ) : (staffTab === "tasks" ? sortedTasks : todayHistory).length === 0 ? (
             <EmptyState
-              title="No tasks assigned"
-              description="You are all caught up. New guest or manager assignments will appear here automatically."
+              title={staffTab === "tasks" ? "No tasks assigned" : "No completed tasks today"}
+              description={
+                staffTab === "tasks"
+                  ? "You are all caught up. New guest or manager assignments will appear here automatically."
+                  : "Completed or cancelled tasks from today will appear here."
+              }
             />
           ) : (
             <ul className="space-y-3.5">
-              {sortedTasks.map((task) => {
+              {(staffTab === "tasks" ? sortedTasks : todayHistory).map((task) => {
                 const overdue = isTaskOverdue(task);
                 const sla = formatSlaCountdown(task.ack_due_at, task.status, nowMs);
                 const feasibilityText = formatFeasibility(task.feasibility);

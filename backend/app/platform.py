@@ -11,6 +11,28 @@ from pymongo.asynchronous.database import AsyncDatabase
 DEFAULT_HOTEL_SLUG = "al-noor-grand-dubai"
 DEFAULT_HOTEL_NAME = "Al Noor Grand Dubai"
 
+DEFAULT_HOTEL_MODULES: dict[str, bool] = {
+    "core": True,
+    "booking": False,
+    "tables": False,
+    "feedback": False,
+    "leads_concierge": False,
+}
+
+
+def resolve_hotel_modules(doc: dict[str, Any] | None) -> dict[str, bool]:
+    """Return normalized per-hotel module flags with core always enabled."""
+    raw = (doc or {}).get("modules")
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_HOTEL_MODULES)
+    return {
+        "core": True,
+        "booking": bool(raw.get("booking", False)),
+        "tables": bool(raw.get("tables", False)),
+        "feedback": bool(raw.get("feedback", False)),
+        "leads_concierge": bool(raw.get("leads_concierge", False)),
+    }
+
 
 def serialize_hotel(doc: dict[str, Any]) -> dict[str, Any]:
     """Serialize a hotel document into a JSON-safe dict."""
@@ -25,6 +47,7 @@ def serialize_hotel(doc: dict[str, Any]) -> dict[str, Any]:
         "currency": doc.get("currency", "AED"),
         "languages": doc.get("languages", ["en", "ar", "hi", "ru"]),
         "status": doc.get("status", "active"),
+        "modules": resolve_hotel_modules(doc),
         "created_at": created_at.isoformat() if isinstance(created_at, datetime) else None,
     }
 

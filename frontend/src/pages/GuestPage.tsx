@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ClipboardList,
   Globe,
   LogOut,
+  Phone,
   Send,
   Sparkles,
+  WifiOff,
   XCircle,
 } from "lucide-react";
 import { Badge, Button, Card, EmptyState, Skeleton, Toast } from "../components/ui";
@@ -147,7 +150,11 @@ export function GuestPage() {
     check_in_time: string;
     check_out_time: string;
     hotel_name: string;
+    hotel_phone?: string;
   } | null>(null);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const isRtl = replyLanguage === "ar";
@@ -167,6 +174,17 @@ export function GuestPage() {
     } catch {
       // 401 handled globally by AuthProvider.
     }
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, []);
 
   const loadRequests = useCallback(async () => {
@@ -364,7 +382,32 @@ export function GuestPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              {stayInfo?.hotel_phone && (
+                <a
+                  href={`tel:${stayInfo.hotel_phone}`}
+                  aria-label="Call front desk"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-gold-500/35 bg-navy-900 px-2.5 text-xs font-medium text-gold-300 transition hover:bg-navy-800"
+                >
+                  <Phone className="h-4 w-4" />
+                  <span className="hidden sm:inline">Front desk</span>
+                </a>
+              )}
+              {stayInfo && stayInfo.stay_status !== "upcoming" && (
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => {
+                    setActiveTab("chat");
+                    void sendMessageText("Emergency! Please send urgent help to my room immediately.");
+                  }}
+                  aria-label="Emergency"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-danger px-2.5 text-xs font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>Emergency</span>
+                </button>
+              )}
               {stayInfo && stayInfo.stay_status !== "upcoming" && stayInfo.stay_status !== "checked_out" && (
                 <button
                   type="button"
@@ -379,10 +422,10 @@ export function GuestPage() {
                 type="button"
                 onClick={logout}
                 aria-label="Log out"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-gold-500/30 bg-navy-900 px-3 text-xs font-medium text-ivory transition hover:bg-navy-800"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-gold-500/30 bg-navy-900 px-2.5 text-xs font-medium text-ivory transition hover:bg-navy-800"
               >
                 <LogOut className="h-4 w-4 text-gold-300" />
-                <span>Log out</span>
+                <span className="sr-only sm:not-sr-only">Log out</span>
               </button>
             </div>
           </div>
@@ -442,7 +485,25 @@ export function GuestPage() {
           )}
         </header>
 
-        {/* Error Toast */}
+        {/* Offline / Error Toast */}
+        {isOffline && (
+          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/15 px-3 py-2 text-xs text-ink">
+            <span className="flex items-center gap-1.5 font-medium">
+              <WifiOff className="h-4 w-4 text-warning" />
+              You appear offline. Updates will resume when connected.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void loadChat();
+                void loadRequests();
+              }}
+              className="min-h-[36px] rounded-lg border border-warning/40 px-2.5 font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {chatError && (
           <div className="px-4 pt-3">
             <Toast tone="danger" message={chatError} />
@@ -831,6 +892,12 @@ export function GuestPage() {
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                           <span>Room {req.room ?? "—"}</span>
                           <span className="capitalize">{req.department.replace("_", " ")}</span>
+                          {req.assigned_to_name && (
+                            <span>Assignee: {req.assigned_to_name.split(" ")[0]}</span>
+                          )}
+                          {(req.reopen_count ?? 0) > 0 && req.verification !== "reopened" && (
+                            <span className="font-semibold text-warning">Reopened</span>
+                          )}
                           <span>{new Date(req.created_at).toLocaleString()}</span>
                         </div>
 

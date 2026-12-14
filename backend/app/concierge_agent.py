@@ -921,6 +921,25 @@ async def run_public_concierge(
     ).to_list(length=6)
     history_docs.reverse()
 
+    from app.platform import resolve_hotel_modules
+
+    mods = resolve_hotel_modules(hotel_doc)
+    active_tools = list(CONCIERGE_TOOLS)
+    disabled_notes: list[str] = []
+    if not mods["booking"]:
+        disabled_bk = {"search_availability", "propose_booking", "get_my_booking_status"}
+        active_tools = [t for t in active_tools if (t.get("function") or {}).get("name") not in disabled_bk]
+        disabled_notes.append("room availability/booking")
+    if not mods["tables"]:
+        disabled_tbl = {"search_tables", "propose_table", "get_my_table_booking"}
+        active_tools = [t for t in active_tools if (t.get("function") or {}).get("name") not in disabled_tbl]
+        disabled_notes.append("restaurant table booking")
+    if disabled_notes:
+        system_prompt = (
+            f"{system_prompt}\n\nDisabled modules: {', '.join(disabled_notes)} disabled for this hotel. "
+            "If asked about them, explain you cannot help with that directly and invite the guest to tap Contact the team."
+        )
+
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for h in history_docs:
         role = "assistant" if h.get("role") == "assistant" else "user"
@@ -943,7 +962,7 @@ async def run_public_concierge(
             choice = await chat_completion(
                 model=settings.model_orchestrator,
                 messages=messages,
-                tools=CONCIERGE_TOOLS,
+                tools=active_tools,
                 temperature=0.1,
             )
             tool_calls = choice.get("tool_calls") or []

@@ -13,6 +13,13 @@ export interface User {
   hotel_id?: string | null;
   hotel_name?: string | null;
   support_view?: boolean;
+  modules?: {
+    core: boolean;
+    booking: boolean;
+    tables: boolean;
+    feedback: boolean;
+    leads_concierge: boolean;
+  };
 }
 
 export interface LoginResponse {

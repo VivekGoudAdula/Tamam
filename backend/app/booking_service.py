@@ -716,6 +716,10 @@ async def _resolve_booking_by_token(
     hotel_doc = await get_hotel_by_id(raw_db, hotel_id)
     if hotel_doc is None or hotel_doc.get("status") != "active":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["booking"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
     tdb = tenant_db(raw_db, hotel_id)
     await expire_stale_holds(tdb)
     fresh = await tdb["bookings"].find_one({"_id": doc["_id"]})
@@ -993,6 +997,10 @@ async def _resolve_booking_by_manage_token(
     hotel_id = str(doc.get("hotel_id") or "")
     hotel_doc = await get_hotel_by_id(raw_db, hotel_id)
     if hotel_doc is None or hotel_doc.get("status") != "active":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["booking"]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
     tdb = tenant_db(raw_db, hotel_id)
     await expire_stale_holds(tdb)

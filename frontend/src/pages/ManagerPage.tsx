@@ -204,6 +204,7 @@ export function ManagerPage() {
     }
   }
 
+  const mods = user?.modules;
   const navGroups: {
     label: string;
     items: {
@@ -230,14 +231,22 @@ export function ManagerPage() {
       label: "Public & Concierge",
       items: [
         { key: "public-page" as const, label: "Public page", icon: Globe },
-        { key: "bookings" as const, label: "Bookings", icon: CalendarCheck },
-        { key: "dining" as const, label: "Restaurants", icon: UtensilsCrossed },
-        { key: "booking-settings" as const, label: "Booking settings", icon: Sliders },
-        { key: "payments" as const, label: "Payments", icon: CreditCard },
-        { key: "payment-settings" as const, label: "Payment settings", icon: Sliders },
-        { key: "leads" as const, label: "Leads inbox", icon: Inbox },
-        { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
-        { key: "feedback" as const, label: "Feedback", icon: Star },
+        ...(!mods || mods.booking
+          ? [
+              { key: "bookings" as const, label: "Bookings", icon: CalendarCheck },
+              { key: "booking-settings" as const, label: "Booking settings", icon: Sliders },
+              { key: "payments" as const, label: "Payments", icon: CreditCard },
+              { key: "payment-settings" as const, label: "Payment settings", icon: Sliders },
+            ]
+          : []),
+        ...(!mods || mods.tables ? [{ key: "dining" as const, label: "Restaurants", icon: UtensilsCrossed }] : []),
+        ...(!mods || mods.leads_concierge
+          ? [
+              { key: "leads" as const, label: "Leads inbox", icon: Inbox },
+              { key: "concierge" as const, label: "Concierge", icon: MessageSquare },
+            ]
+          : []),
+        ...(!mods || mods.feedback ? [{ key: "feedback" as const, label: "Feedback", icon: Star }] : []),
       ],
     },
     {
@@ -341,10 +350,19 @@ export function ManagerPage() {
               <Menu className="h-4 w-4" />
             </button>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-display text-lg font-semibold text-navy-950">
                   {user?.hotel_name ?? "Hotel Operations"}
                 </span>
+                {mods && (
+                  <span className="hidden items-center gap-1 text-[10px] font-medium text-muted lg:inline-flex">
+                    · Modules: Core
+                    {mods.booking && ", Booking"}
+                    {mods.tables && ", Tables"}
+                    {mods.feedback && ", Feedback"}
+                    {mods.leads_concierge && ", Concierge"}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-muted">
                 Dubai time: <span className="font-mono tabular-nums">{dubaiTime}</span> (GST)

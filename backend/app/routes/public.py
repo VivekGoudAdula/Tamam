@@ -43,6 +43,13 @@ from app.table_booking_service import (
 router = APIRouter(prefix="/public", tags=["public"])
 
 
+def _require_module(hotel: dict[str, Any], module_name: str) -> None:
+    """Return 404 when a hotel module is disabled."""
+    modules = hotel.get("modules") or {}
+    if not modules.get(module_name, False):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
 def _client_ip(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
@@ -95,7 +102,8 @@ async def submit_public_lead(
     ip = _client_ip(request)
     check_rate_limit(f"lead:ip:{ip}", limit=5, window_seconds=60)
     raw_db = db_manager.get_database()
-    _, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "leads_concierge")
     return await create_public_lead(tdb, payload.model_dump())
 
 
@@ -110,6 +118,7 @@ async def ask_public_concierge(
 
     raw_db = db_manager.get_database()
     hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "leads_concierge")
     return await run_public_concierge(
         raw_db,
         tdb,
@@ -134,6 +143,7 @@ async def check_public_availability(
     check_rate_limit(f"avail:ip:{ip}", limit=30, window_seconds=60)
     raw_db = db_manager.get_database()
     hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "booking")
     return await search_availability(
         tdb,
         hotel["id"],
@@ -152,6 +162,7 @@ async def create_public_hold(
     ip = _client_ip(request)
     raw_db = db_manager.get_database()
     hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "booking")
     return await create_booking_hold(
         raw_db,
         tdb,
@@ -220,7 +231,8 @@ async def poll_concierge_session_booking(
     ip = _client_ip(request)
     check_rate_limit(f"concierge_poll:ip:{ip}", limit=60, window_seconds=60)
     raw_db = db_manager.get_database()
-    _, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "booking")
     await expire_stale_holds(tdb)
     doc = await tdb["bookings"].find_one(
         {"concierge_session_id": session_id.strip()},
@@ -310,6 +322,7 @@ async def public_table_availability(
     check_rate_limit(f"tbl_avail:ip:{ip}", limit=40, window_seconds=60)
     raw_db = db_manager.get_database()
     hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "tables")
     return await search_tables(
         tdb,
         hotel,
@@ -332,6 +345,7 @@ async def create_public_table_booking(
     ip = _client_ip(request)
     raw_db = db_manager.get_database()
     hotel, tdb, _ = await resolve_published_hotel_by_slug(raw_db, slug)
+    _require_module(hotel, "tables")
     return await create_table_booking(
         tdb,
         hotel,

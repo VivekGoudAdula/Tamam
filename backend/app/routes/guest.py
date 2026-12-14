@@ -115,6 +115,7 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
         "check_in_time": profile.get("check_in_time", "15:00"),
         "check_out_time": profile.get("check_out_time", "12:00"),
         "hotel_name": profile.get("name", "Hotel"),
+        "hotel_phone": profile.get("phone", ""),
     }
 
 

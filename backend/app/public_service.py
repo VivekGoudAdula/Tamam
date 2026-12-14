@@ -528,6 +528,7 @@ async def list_published_hotels(raw_db: AsyncDatabase) -> list[dict[str, Any]]:
                 "hero_photo_id": hero_photo_id,
                 "min_rate": min(rates) if rates else None,
                 "room_types_count": len(rt_docs),
+                "modules": hotel["modules"],
             }
         )
     return items
@@ -622,6 +623,7 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
         "room_types": room_types,
         "restaurants": restaurants,
         "info_entries": info_entries,
+        "modules": hotel["modules"],
     }
 
 

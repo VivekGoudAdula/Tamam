@@ -663,6 +663,7 @@ async def recovery_worker_loop() -> None:
     """Background asyncio loop iterating over all active hotels every 10 seconds."""
     from app.checkout_feedback_service import process_checkout_and_feedback_tick
     from app.hotel_setup_service import regenerate_all_restaurant_slots
+    from app.platform import resolve_hotel_modules
     from app.table_booking_service import expire_stale_table_requests
 
     while True:
@@ -673,15 +674,18 @@ async def recovery_worker_loop() -> None:
                 hotels = await list_active_hotels(raw_db)
                 for hotel in hotels:
                     hid = str(hotel["_id"])
+                    modules = resolve_hotel_modules(hotel)
                     token = current_hotel_id.set(hid)
                     try:
                         hdb = tenant_db(raw_db, hid)
-                        await expire_stale_holds(hdb)
-                        await expire_stale_table_requests(hdb)
+                        if modules["booking"]:
+                            await expire_stale_holds(hdb)
+                            await _process_pre_arrival_reminders(hdb)
+                        if modules["tables"]:
+                            await expire_stale_table_requests(hdb)
                         await process_checkout_and_feedback_tick(hdb, hotel)
-                        await _process_pre_arrival_reminders(hdb)
                         await run_recovery_tick(hdb)
-                        if _last_slot_regen_date.get(hid) != today_key:
+                        if modules["tables"] and _last_slot_regen_date.get(hid) != today_key:
                             await regenerate_all_restaurant_slots(hdb, days=14)
                             _last_slot_regen_date[hid] = today_key
                     except (AutoReconnect, ServerSelectionTimeoutError) as exc:

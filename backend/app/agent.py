@@ -909,6 +909,21 @@ async def run_guest_agent(
             "NEVER cancel bookings or process refunds in chat."
         )
 
+    active_tools = list(TOOL_DEFINITIONS)
+    if hid := getattr(db, "hotel_id", None):
+        from app.platform import get_hotel_by_id, resolve_hotel_modules
+
+        hotel_doc = await get_hotel_by_id(db["restaurants"]._col.database, hid)
+        if hotel_doc is not None:
+            mods = resolve_hotel_modules(hotel_doc)
+            if not mods["tables"]:
+                disabled_tbl = {"search_tables", "propose_table_booking", "get_my_table_booking", "check_restaurant_availability"}
+                active_tools = [t for t in active_tools if (t.get("function") or {}).get("name") not in disabled_tbl]
+                system_prompt = (
+                    f"{system_prompt}\n\nDisabled modules: Restaurant table booking is disabled for this hotel. "
+                    "If the guest asks to book or check a table, explain you cannot help with that directly and offer to pass the request to the front desk."
+                )
+
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for item in history[-6:]:
         messages.append({"role": item["role"], "content": item["content"]})
@@ -928,7 +943,7 @@ async def run_guest_agent(
             assistant_msg = await chat_completion(
                 model=model,
                 messages=messages,
-                tools=TOOL_DEFINITIONS,
+                tools=active_tools,
                 temperature=0.1,
             )
             tool_calls = assistant_msg.get("tool_calls") or []

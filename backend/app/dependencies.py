@@ -11,7 +11,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.db import db_manager
-from app.platform import find_user_by_id, get_hotel_by_id
+from app.platform import find_user_by_id, get_hotel_by_id, resolve_hotel_modules
 from app.schemas import Role, UserOut
 from app.security import decode_access_token
 from app.tenant import TenantDatabase, current_hotel_id, tenant_db
@@ -90,6 +90,7 @@ async def get_current_user(
             stay_status=res_doc.get("status"),
             hotel_id=token_hotel_id,
             hotel_name=hotel_doc["name"],
+            modules=resolve_hotel_modules(hotel_doc),
         )
 
     user_id = payload.get("sub")
@@ -140,6 +141,7 @@ async def get_current_user(
         hotel_id=token_hotel_id,
         hotel_name=hotel_doc["name"],
         support_view=support_view,
+        modules=resolve_hotel_modules(hotel_doc),
     )
 
 

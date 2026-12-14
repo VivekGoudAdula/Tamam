@@ -46,6 +46,15 @@ class UserOut(BaseModel):
     hotel_id: str | None = None
     hotel_name: str | None = None
     support_view: bool = False
+    modules: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "core": True,
+            "booking": False,
+            "tables": False,
+            "feedback": False,
+            "leads_concierge": False,
+        }
+    )
 
 
 class TaskCreate(BaseModel):
@@ -636,3 +645,12 @@ class BalanceSettleRequest(BaseModel):
     """Manager front-desk balance settlement payload."""
 
     note: str = Field(default="", max_length=500)
+
+
+class HotelModulesUpdateRequest(BaseModel):
+    """Super admin per-hotel module switches (core is always True)."""
+
+    booking: bool = False
+    tables: bool = False
+    feedback: bool = False
+    leads_concierge: bool = False

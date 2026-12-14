@@ -760,6 +760,10 @@ async def _find_table_booking_by_token(
     hotel_doc = await raw_db["hotels"].find_one({"_id": parse_object_id(hid), "status": "active"})
     if not hotel_doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+    from app.platform import resolve_hotel_modules
+
+    if not resolve_hotel_modules(hotel_doc)["tables"]:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
     tdb = tenant_db(raw_db, hid)
     await expire_stale_table_requests(tdb)
     fresh = await tdb["table_bookings"].find_one({"_id": doc["_id"]})
