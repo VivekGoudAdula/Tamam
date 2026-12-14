@@ -745,15 +745,17 @@ export function PlatformPage() {
               </a>
             )}
 
-            <div className="space-y-2 rounded-xl border border-gold-500/25 bg-navy-950/70 p-3">
+            <div className="space-y-2.5 rounded-xl border border-gold-500/25 bg-navy-950/70 p-3.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-300">
                 Enabled Modules
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input type="checkbox" checked disabled />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="flex items-center justify-between rounded-lg border border-gold-500/15 bg-navy-900/60 px-3 py-2 text-xs text-slate-300">
                   <span>Core (always on)</span>
-                </label>
+                  <span className="rounded-full bg-gold-500/20 px-2 py-0.5 text-[10px] font-semibold text-gold-300">
+                    ON
+                  </span>
+                </div>
                 {(
                   [
                     ["booking", "Booking & Payments"],
@@ -769,13 +771,20 @@ export function PlatformPage() {
                     feedback: false,
                     leads_concierge: false,
                   };
+                  const active = Boolean(mods[key]);
                   return (
-                    <label key={key} className="flex cursor-pointer items-center gap-2 text-ivory">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(mods[key])}
-                        onChange={async (e) => {
-                          const next = { ...mods, [key]: e.target.checked };
+                    <button
+                      key={key}
+                      type="button"
+                      role="switch"
+                      aria-checked={active}
+                      onClick={async () => {
+                        const prevMods = mods;
+                        const next = { ...mods, [key]: !active };
+                        setDetail((prev) =>
+                          prev ? { ...prev, hotel: { ...prev.hotel, modules: next } } : prev,
+                        );
+                        try {
                           await apiRequest(`/platform/hotels/${detail.hotel.id}/modules`, {
                             method: "PUT",
                             body: JSON.stringify({
@@ -785,13 +794,34 @@ export function PlatformPage() {
                               leads_concierge: next.leads_concierge,
                             }),
                           });
-                          setToast(`Updated ${label} for ${detail.hotel.name}.`);
-                          await openHotelDetail(detail.hotel.id);
-                          await loadAll();
-                        }}
-                      />
-                      <span>{label}</span>
-                    </label>
+                          setToast(`${label} ${next[key] ? "enabled" : "disabled"} for ${detail.hotel.name}.`);
+                          void loadAll();
+                        } catch (err) {
+                          setDetail((prev) =>
+                            prev ? { ...prev, hotel: { ...prev.hotel, modules: prevMods } } : prev,
+                          );
+                          setError(err instanceof ApiError ? err.message : "Failed to update module");
+                        }
+                      }}
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
+                        active
+                          ? "border-gold-500/50 bg-gold-500/10 text-ivory"
+                          : "border-gold-500/15 bg-navy-900/60 text-slate-400 hover:border-gold-500/30 hover:text-ivory"
+                      }`}
+                    >
+                      <span className="font-medium">{label}</span>
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                          active ? "bg-gold-500" : "bg-navy-800 ring-1 ring-gold-500/30"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
+                            active ? "translate-x-4 bg-navy-950" : "translate-x-1 bg-slate-400"
+                          }`}
+                        />
+                      </span>
+                    </button>
                   );
                 })}
               </div>

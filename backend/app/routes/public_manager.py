@@ -35,10 +35,16 @@ from app.public_service import (
     upload_public_photo,
 )
 from app.schemas import (
+    BalanceSettleRequest,
     BookingSettingsUpdateRequest,
+    FeedbackHandleRequest,
+    FeedbackSettingsUpdateRequest,
     ManagerBookingActionRequest,
     ManagerLeadUpdateRequest,
     ManagerRefundRequest,
+    ManagerTableBookingActionRequest,
+    ManagerTableBookingMoveRequest,
+    ManagerWalkInTableBookingRequest,
     PaymentSettingsUpdateRequest,
     PhotoReorderRequest,
     PublicPageSettingsUpdateRequest,
@@ -322,16 +328,15 @@ async def get_manager_table_bookings(
 
 @router.post("/table-bookings/walk-in", status_code=status.HTTP_201_CREATED)
 async def create_manager_walkin_table_booking(
-    payload: Any,
+    payload: ManagerWalkInTableBookingRequest,
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Add a walk-in or phone table booking from the manager portal."""
     from app.platform import get_hotel_by_id
-    from app.schemas import ManagerWalkInTableBookingRequest
     from app.table_booking_service import create_table_booking
 
     ensure_not_support_view(current_user)
-    req = ManagerWalkInTableBookingRequest.model_validate(payload)
+    req = payload
     tdb = get_user_tenant_db(current_user)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await create_table_booking(
@@ -356,15 +361,14 @@ async def run_manager_table_booking_action(
     booking_id: str,
     action: Literal["confirm", "decline", "seat", "complete", "no_show", "cancel"],
     current_user: ManagerUser,
-    payload: Any = None,
+    payload: ManagerTableBookingActionRequest | None = None,
 ) -> dict[str, Any]:
     """Run a lifecycle transition on a table booking (confirm/decline/seat/complete/no_show/cancel)."""
     from app.platform import get_hotel_by_id
-    from app.schemas import ManagerTableBookingActionRequest
     from app.table_booking_service import manager_table_booking_action
 
     ensure_not_support_view(current_user)
-    req = ManagerTableBookingActionRequest.model_validate(payload or {})
+    req = payload or ManagerTableBookingActionRequest()
     tdb = get_user_tenant_db(current_user)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await manager_table_booking_action(
@@ -380,15 +384,14 @@ async def run_manager_table_booking_action(
 @router.post("/table-bookings/{booking_id}/move")
 async def move_manager_table_booking(
     booking_id: str,
-    payload: Any,
+    payload: ManagerTableBookingMoveRequest,
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Move a table booking to another slot if seats allow."""
-    from app.schemas import ManagerTableBookingMoveRequest
     from app.table_booking_service import manager_move_table_booking
 
     ensure_not_support_view(current_user)
-    req = ManagerTableBookingMoveRequest.model_validate(payload)
+    req = payload
     tdb = get_user_tenant_db(current_user)
     return await manager_move_table_booking(
         tdb,
@@ -434,14 +437,13 @@ async def manager_checkout_booking(
 async def manager_settle_booking_balance(
     booking_id: str,
     current_user: ManagerUser,
-    payload: Any = None,
+    payload: BalanceSettleRequest | None = None,
 ) -> dict[str, Any]:
     """Mark a booking's remaining balance as settled at the front desk."""
     from app.checkout_feedback_service import settle_booking_balance
-    from app.schemas import BalanceSettleRequest
 
     ensure_not_support_view(current_user)
-    req = BalanceSettleRequest.model_validate(payload or {})
+    req = payload or BalanceSettleRequest()
     return await settle_booking_balance(
         get_user_tenant_db(current_user),
         booking_id,
@@ -460,15 +462,14 @@ async def read_feedback_settings(current_user: ManagerUser) -> dict[str, Any]:
 
 @router.put("/feedback-settings")
 async def save_feedback_settings(
-    payload: Any,
+    payload: FeedbackSettingsUpdateRequest,
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Update per-hotel auto-checkout grace hours and feedback settings."""
     from app.checkout_feedback_service import update_feedback_settings
-    from app.schemas import FeedbackSettingsUpdateRequest
 
     ensure_not_support_view(current_user)
-    req = FeedbackSettingsUpdateRequest.model_validate(payload)
+    req = payload
     return await update_feedback_settings(
         get_user_tenant_db(current_user), req.model_dump(), actor_id=current_user.id
     )
@@ -508,15 +509,14 @@ async def read_manager_feedback_detail(
 @router.post("/feedback/{feedback_id}/handle")
 async def handle_manager_feedback(
     feedback_id: str,
-    payload: Any,
     current_user: ManagerUser,
+    payload: FeedbackHandleRequest | None = None,
 ) -> dict[str, Any]:
     """Mark a feedback item as handled with an internal note."""
     from app.checkout_feedback_service import mark_feedback_handled
-    from app.schemas import FeedbackHandleRequest
 
     ensure_not_support_view(current_user)
-    req = FeedbackHandleRequest.model_validate(payload or {})
+    req = payload or FeedbackHandleRequest()
     return await mark_feedback_handled(
         get_user_tenant_db(current_user),
         feedback_id,

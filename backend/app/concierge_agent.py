@@ -921,9 +921,10 @@ async def run_public_concierge(
     ).to_list(length=6)
     history_docs.reverse()
 
-    from app.platform import resolve_hotel_modules
+    from app.platform import get_hotel_by_id, resolve_hotel_modules
 
-    mods = resolve_hotel_modules(hotel_doc)
+    hotel_doc_mod = await get_hotel_by_id(raw_db, hotel_id)
+    mods = resolve_hotel_modules(hotel_doc_mod)
     active_tools = list(CONCIERGE_TOOLS)
     disabled_notes: list[str] = []
     if not mods["booking"]:

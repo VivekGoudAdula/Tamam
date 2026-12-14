@@ -13,6 +13,7 @@ from app.schemas import (
     GuestChatRequest,
     GuestLanguageUpdate,
     GuestRequestCreate,
+    GuestTableBookingCreateRequest,
     TaskActionNote,
     UserOut,
 )
@@ -322,15 +323,14 @@ async def update_guest_language(
 
 @router.post("/table-bookings", status_code=status.HTTP_201_CREATED)
 async def create_in_stay_table_booking(
-    payload: Any,
+    payload: GuestTableBookingCreateRequest,
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Commit a 1-click in-stay restaurant table booking using the active stay session."""
     from app.platform import get_hotel_by_id
-    from app.schemas import GuestTableBookingCreateRequest
     from app.table_booking_service import create_table_booking
 
-    req = GuestTableBookingCreateRequest.model_validate(payload)
+    req = payload
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:

@@ -28,6 +28,7 @@ from app.platform import (
 from app.safety import mask_email
 from app.schemas import (
     HotelCreateRequest,
+    HotelModulesUpdateRequest,
     HotelUpdateRequest,
     ManagerCreateRequest,
     UserOut,
@@ -179,16 +180,15 @@ async def platform_update_hotel(
 @router.put("/platform/hotels/{hotel_id}/modules")
 async def platform_update_hotel_modules(
     hotel_id: str,
-    payload: Any,
+    payload: HotelModulesUpdateRequest,
     current_user: SuperAdminUser,
 ) -> dict[str, Any]:
     """Enable or disable optional modules for one hotel (audited; core stays on)."""
     from app.platform import resolve_hotel_modules
-    from app.schemas import HotelModulesUpdateRequest
 
     db = db_manager.get_database()
     existing = await _get_hotel_or_404(db, hotel_id)
-    req = HotelModulesUpdateRequest.model_validate(payload)
+    req = payload
     before = resolve_hotel_modules(existing)
     new_modules = {
         "core": True,

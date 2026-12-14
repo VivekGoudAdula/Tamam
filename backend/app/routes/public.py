@@ -26,6 +26,7 @@ from app.public_service import (
     resolve_published_hotel_by_slug,
 )
 from app.schemas import (
+    FeedbackSubmitRequest,
     PublicBookingCancelRequest,
     PublicConciergeRequest,
     PublicHoldCreateRequest,
@@ -396,15 +397,13 @@ async def read_public_feedback_form(token: str) -> dict[str, Any]:
 @router.post("/feedback/{token}")
 async def submit_public_feedback_route(
     token: str,
-    payload: Any,
+    payload: FeedbackSubmitRequest,
     request: Request,
 ) -> dict[str, Any]:
     """Submit or edit (within 24h) public guest feedback at /f/:token."""
     from app.checkout_feedback_service import submit_public_feedback
-    from app.schemas import FeedbackSubmitRequest
 
     ip = _client_ip(request)
     check_rate_limit(f"feedback:ip:{ip}", limit=20, window_seconds=3600)
-    req = FeedbackSubmitRequest.model_validate(payload)
     raw_db = db_manager.get_database()
-    return await submit_public_feedback(raw_db, token, req.model_dump())
+    return await submit_public_feedback(raw_db, token, payload.model_dump())
