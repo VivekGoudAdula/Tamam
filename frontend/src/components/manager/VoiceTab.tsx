@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Copy, Phone, RefreshCw, Send } from "lucide-react";
+import { ChevronDown, ChevronUp, Phone, RefreshCw, Send } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Input, Toast } from "../ui";
 import { apiRequest, ApiError } from "../../lib/api";
@@ -30,17 +30,7 @@ interface VoiceCallsResponse {
   calls: VoiceCallItem[];
 }
 
-interface VoiceAccountStatus {
-  connected: boolean;
-  wallet: number | null;
-  error?: string | null;
-}
-
 interface VoiceSettings {
-  bolna_agent_id: string;
-  voice_token: string;
-  turn_url?: string;
-  events_url?: string;
   dialed_number: string;
   enabled_languages: string[];
   transfer_number: string;
@@ -50,8 +40,6 @@ interface VoiceSettings {
   monthly_minutes_cap: number;
   business_hours_start: string;
   business_hours_end: string;
-  last_event_at?: string | null;
-  account?: VoiceAccountStatus;
 }
 
 interface VoiceOutboxItem {
@@ -74,8 +62,6 @@ export function VoiceTab() {
   const [callsData, setCallsData] = useState<VoiceCallsResponse | null>(null);
   const [outbox, setOutbox] = useState<VoiceOutboxItem[]>([]);
   const [settings, setSettings] = useState<VoiceSettings>({
-    bolna_agent_id: "",
-    voice_token: "",
     dialed_number: "",
     enabled_languages: ["en"],
     transfer_number: "",
@@ -149,18 +135,6 @@ export function VoiceTab() {
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not update outbox");
-    }
-  }
-
-  async function regenerateToken() {
-    try {
-      const updated = await apiRequest<VoiceSettings>("/manager/voice/settings/regenerate-token", {
-        method: "POST",
-      });
-      setSettings(updated);
-      setToast("Webhook token regenerated.");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not regenerate token");
     }
   }
 
@@ -360,83 +334,8 @@ export function VoiceTab() {
 
       {subTab === "settings" && (
         <div className="space-y-4">
-          <Card className="space-y-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-navy-950">Voice Connection & Webhooks</div>
-              <div className="flex items-center gap-2">
-                {settings.account?.connected ? (
-                  <Badge tone={(settings.account.wallet ?? 0) < 5 ? "warning" : "success"}>
-                    Connected · Wallet: {settings.account.wallet ?? "—"}
-                    {(settings.account.wallet ?? 0) < 5 ? " (Low balance)" : ""}
-                  </Badge>
-                ) : (
-                  <Badge tone="danger">
-                    {settings.account?.error || "Not connected"}
-                  </Badge>
-                )}
-                {settings.last_event_at && (
-                  <span className="text-xs text-muted">
-                    Last event: {new Date(settings.last_event_at).toLocaleString()}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-line bg-sand/30 p-3">
-                <div className="text-[11px] font-semibold uppercase text-muted">Function Tool URL</div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <code className="truncate text-xs text-ink">{settings.turn_url || "—"}</code>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      if (settings.turn_url) {
-                        void navigator.clipboard.writeText(settings.turn_url);
-                        setToast("Function URL copied.");
-                      }
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-              <div className="rounded-xl border border-line bg-sand/30 p-3">
-                <div className="text-[11px] font-semibold uppercase text-muted">Call Events Webhook URL</div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <code className="truncate text-xs text-ink">{settings.events_url || "—"}</code>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      if (settings.events_url) {
-                        void navigator.clipboard.writeText(settings.events_url);
-                        setToast("Events URL copied.");
-                      }
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-              <span>Setup checklist: 1) Paste Function URL & Events URL into your voice agent · 2) Set Agent ID · 3) Test call</span>
-              <Button size="sm" variant="secondary" onClick={() => void regenerateToken()}>
-                Regenerate token
-              </Button>
-            </div>
-          </Card>
-
           <Card className="space-y-4 p-5">
             <div className="grid gap-4 sm:grid-cols-2">
-              <Input
-                label="Voice Agent ID"
-                value={settings.bolna_agent_id}
-                onChange={(e) => setSettings((p) => ({ ...p, bolna_agent_id: e.target.value }))}
-                placeholder="Agent UUID"
-              />
               <Input
                 label="Hotel dialed phone number"
                 value={settings.dialed_number}

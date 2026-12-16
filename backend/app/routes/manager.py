@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.analytics import compute_analytics, get_metric_drilldown
 from app.config import get_settings
@@ -1475,38 +1475,38 @@ async def list_manager_voice_calls(current_user: ManagerUser) -> dict[str, Any]:
 
 
 @router.get("/voice/settings")
-async def read_manager_voice_settings(current_user: ManagerUser) -> dict[str, Any]:
-    """Return per-hotel voice settings, generated URLs, and account status."""
-    from app.bolna_client import get_account
+async def read_manager_voice_settings(
+    request: Request,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Return per-hotel voice settings."""
     from app.voice_service import get_voice_settings
 
     vs = await get_voice_settings(get_user_tenant_db(current_user))
-    base_url = get_settings().app_base_url.rstrip("/")
+    base_url = str(request.base_url).rstrip("/")
     tok = vs["voice_token"]
     vs["turn_url"] = f"{base_url}/voice/turn/{tok}"
     vs["events_url"] = f"{base_url}/voice/events/{tok}"
-    vs["account"] = await get_account()
     return vs
 
 
 @router.put("/voice/settings")
 async def save_manager_voice_settings(
+    request: Request,
     payload: VoiceSettingsUpdateRequest,
     current_user: ManagerUser,
 ) -> dict[str, Any]:
     """Update per-hotel voice settings."""
-    from app.bolna_client import get_account
     from app.voice_service import update_voice_settings
 
     ensure_not_support_view(current_user)
     vs = await update_voice_settings(
         get_user_tenant_db(current_user), payload.model_dump(), actor_id=current_user.id
     )
-    base_url = get_settings().app_base_url.rstrip("/")
+    base_url = str(request.base_url).rstrip("/")
     tok = vs["voice_token"]
     vs["turn_url"] = f"{base_url}/voice/turn/{tok}"
     vs["events_url"] = f"{base_url}/voice/events/{tok}"
-    vs["account"] = await get_account()
     return vs
 
 

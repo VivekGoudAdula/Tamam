@@ -53,7 +53,7 @@ async def get_account() -> dict[str, Any]:
     """Call GET /user/me to check connection, wallet balance, and concurrency."""
     settings = get_settings()
     if not settings.bolna_api_key.strip():
-        return {"connected": False, "error": "BOLNA_API_KEY not configured", "wallet": None, "concurrency": None}
+        return {"connected": False, "error": "Voice service not configured", "wallet": None, "concurrency": None}
     try:
         data = await _bolna_request("GET", "/user/me")
         return {
