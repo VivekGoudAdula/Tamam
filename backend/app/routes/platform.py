@@ -196,11 +196,12 @@ async def platform_update_hotel_modules(
         "tables": req.tables,
         "feedback": req.feedback,
         "leads_concierge": req.leads_concierge,
+        "voice": req.voice,
     }
     updated = await update_hotel_record(db, hotel_id, {"modules": new_modules})
     changes = [
         f"{k}: {before.get(k)} -> {new_modules[k]}"
-        for k in ("booking", "tables", "feedback", "leads_concierge")
+        for k in ("booking", "tables", "feedback", "leads_concierge", "voice")
         if before.get(k) != new_modules[k]
     ]
     await record_platform_audit(

@@ -364,6 +364,7 @@ export function ManagerPage() {
                     {mods.tables && ", Tables"}
                     {mods.feedback && ", Feedback"}
                     {mods.leads_concierge && ", Concierge"}
+                    {mods.voice && ", Voice"}
                   </span>
                 )}
               </div>
