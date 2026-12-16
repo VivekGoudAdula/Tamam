@@ -212,6 +212,42 @@ async def _run_single_scenario(
                 )
                 final_reply = str(res.get("reply") or "")
                 transcript.append({"role": "assistant", "content": final_reply})
+
+            elif stype == "voice_turn":
+                from app.voice_service import handle_voice_turn
+
+                msg = str(step.get("message") or step.get("utterance") or "")
+                caller_num = str(step.get("caller_number") or (scenario.get("setup") or {}).get("caller_number") or "+971500000001")
+                dialed_num = "+97145550100"
+                call_id = f"eval-voice-{scenario.get('id', 'call')}"
+                await db["settings"].update_one(
+                    {"key": "voice_settings"},
+                    {
+                        "$set": {
+                            "key": "voice_settings",
+                            "dialed_number": dialed_num,
+                            "dialed_number_norm": "97145550100",
+                            "enabled_languages": ["en", "ar", "hi"],
+                            "monthly_minutes_cap": int((scenario.get("setup") or {}).get("voice_cap", 500)),
+                        }
+                    },
+                    upsert=True,
+                )
+                await db._db["hotels"].update_one(
+                    {"_id": ObjectId(db.hotel_id)},
+                    {"$set": {"modules.voice": True}},
+                )
+                transcript.append({"role": "user", "content": msg})
+                res = await handle_voice_turn(
+                    db._db,
+                    call_id=call_id,
+                    caller_number=caller_num,
+                    dialed_number=dialed_num,
+                    utterance=msg,
+                    language=str(step.get("language") or reply_language or "en"),
+                )
+                final_reply = str(res.get("speak") or "")
+                transcript.append({"role": "assistant", "content": final_reply})
                 await db["chat_messages"].insert_many(
                     [
                         {
@@ -262,6 +298,42 @@ async def _run_single_scenario(
                     fixed_today=fixed_today_val,
                 )
                 final_reply = str(res.get("reply") or "")
+                transcript.append({"role": "assistant", "content": final_reply})
+
+            elif stype == "voice_turn":
+                from app.voice_service import handle_voice_turn
+
+                msg = str(step.get("message") or step.get("utterance") or "")
+                caller_num = str(step.get("caller_number") or (scenario.get("setup") or {}).get("caller_number") or "+971500000001")
+                dialed_num = "+97145550100"
+                call_id = f"eval-voice-{scenario.get('id', 'call')}"
+                await db["settings"].update_one(
+                    {"key": "voice_settings"},
+                    {
+                        "$set": {
+                            "key": "voice_settings",
+                            "dialed_number": dialed_num,
+                            "dialed_number_norm": "97145550100",
+                            "enabled_languages": ["en", "ar", "hi"],
+                            "monthly_minutes_cap": int((scenario.get("setup") or {}).get("voice_cap", 500)),
+                        }
+                    },
+                    upsert=True,
+                )
+                await db._db["hotels"].update_one(
+                    {"_id": ObjectId(db.hotel_id)},
+                    {"$set": {"modules.voice": True}},
+                )
+                transcript.append({"role": "user", "content": msg})
+                res = await handle_voice_turn(
+                    db._db,
+                    call_id=call_id,
+                    caller_number=caller_num,
+                    dialed_number=dialed_num,
+                    utterance=msg,
+                    language=str(step.get("language") or reply_language or "en"),
+                )
+                final_reply = str(res.get("speak") or "")
                 transcript.append({"role": "assistant", "content": final_reply})
 
             elif stype == "guest_confirm":

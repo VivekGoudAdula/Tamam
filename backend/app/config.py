@@ -34,6 +34,20 @@ class Settings(BaseSettings):
     cashfree_secret_key: str = ""
     cashfree_env: str = "sandbox"
     cashfree_api_version: str = "2025-01-01"
+    bolna_webhook_secret: str = ""
+    bolna_api_key: str = ""
+    bolna_api_base: str = "https://api.bolna.ai"
+    bolna_agent_id: str = ""
+    voice_enabled: bool = True
+    bolna_allowed_ips: str = "13.203.39.153,13.126.9.249,13.202.133.53"
+    bolna_enforce_ip: bool = True
+    sms_provider: str = ""
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    plivo_auth_id: str = ""
+    plivo_auth_token: str = ""
+    plivo_from_number: str = ""
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_ENV_FILE,

@@ -419,9 +419,78 @@ async def create_booking_payment_link(raw_db: AsyncDatabase, raw_token: str) -> 
     return serialize_payment(payment_doc, mask_provider_ref=True)
 
 
+async def create_extension_payment_link(
+    tdb: TenantDatabase,
+    hotel_doc: dict[str, Any],
+    ext_doc: dict[str, Any],
+    *,
+    assigned_room: str,
+    expires_at: datetime,
+) -> dict[str, Any]:
+    """Create a Cashfree payment link for an approved stay extension."""
+    pay_settings = await get_payment_settings(tdb)
+    price_snap = dict(ext_doc.get("price_snapshot") or {})
+    pricing = _compute_charge_amount(price_snap, {**pay_settings, "charge_rule": "full_amount"})
+    now = datetime.now(UTC)
+    link_id = f"ext_{secrets.token_hex(12)}"
+    app_settings = get_settings()
+    base_url = app_settings.app_base_url.rstrip("/")
+    return_url = f"{base_url}/guest?extension_paid=1"
+    notify_url = f"{base_url}/webhooks/cashfree"
+
+    adapter = _build_adapter(hotel_live_enabled=pay_settings["live_payments_enabled"])
+    cf_res = await adapter.create_link(
+        link_id=link_id,
+        amount=pricing["amount"],
+        currency=pricing["currency"],
+        purpose=f"Stay extension {ext_doc.get('booking_code') or assigned_room}",
+        customer_name=str(ext_doc.get("guest_name") or "Guest"),
+        customer_email=str(ext_doc.get("guest_email") or "guest@example.com"),
+        customer_phone=str(ext_doc.get("guest_phone") or "9999999999"),
+        return_url=return_url,
+        notify_url=notify_url,
+        expiry_time=expires_at,
+    )
+
+    payment_doc = {
+        "kind": "extension",
+        "extension_id": str(ext_doc["_id"]),
+        "booking_id": ext_doc.get("booking_id") or "",
+        "booking_code": ext_doc.get("booking_code") or "",
+        "provider": "cashfree",
+        "link_id": cf_res["link_id"],
+        "link_url": cf_res["link_url"],
+        "provider_ref": cf_res.get("provider_ref") or "",
+        "order_id": None,
+        "amount": pricing["amount"],
+        "currency": pricing["currency"],
+        "display_amount": pricing["display_amount"],
+        "display_currency": pricing["display_currency"],
+        "converted_to_inr": pricing["converted_to_inr"],
+        "demo_exchange_rate": pricing["demo_exchange_rate"],
+        "refunded_amount": 0.0,
+        "status": "pending",
+        "events": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["payments"].insert_one(payment_doc)
+    payment_doc["_id"] = res.inserted_id
+    await record_audit_event(
+        tdb,
+        actor_id="system",
+        actor_role="system",
+        actor_type="system",
+        action="payment.link_created",
+        task_id=str(ext_doc["_id"]),
+        note=f"Created extension payment link {cf_res['link_id']} ({pricing['currency']} {pricing['amount']})",
+    )
+    return serialize_payment(payment_doc, mask_provider_ref=True)
+
+
 async def sync_payment_from_provider(
     tdb: TenantDatabase,
-    booking_doc: dict[str, Any],
+    booking_doc: dict[str, Any] | None,
     payment_doc: dict[str, Any],
 ) -> dict[str, Any]:
     """Poll Cashfree status API and verify amount, currency, and link_id before marking paid."""
@@ -449,7 +518,7 @@ async def sync_payment_from_provider(
                 actor_role="system",
                 actor_type="system",
                 action="payment.failed",
-                task_id=str(booking_doc["_id"]),
+                task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
                 note=f"Amount/currency/link mismatch on {payment_doc['link_id']}",
             )
             return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
@@ -473,13 +542,19 @@ async def sync_payment_from_provider(
             actor_role="system",
             actor_type="system",
             action="payment.paid",
-            task_id=str(booking_doc["_id"]),
+            task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
             note=f"Verified payment {payment_doc['link_id']} ({payment_doc['currency']} {payment_doc['amount']})",
         )
         fresh_payment = await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
-        await _confirm_booking_from_payment(
-            tdb, booking_doc, fresh_payment, adapter=adapter, order_id=order_id
-        )
+        if payment_doc.get("kind") == "extension":
+            from app.stay_modification_service import confirm_extension_from_payment
+
+            hotel_doc = await get_hotel_by_id(tdb["payments"]._col.database, tdb.hotel_id) or {}
+            await confirm_extension_from_payment(tdb, hotel_doc, fresh_payment)
+        elif booking_doc is not None:
+            await _confirm_booking_from_payment(
+                tdb, booking_doc, fresh_payment, adapter=adapter, order_id=order_id
+            )
         return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or fresh_payment
 
     if link_status in ("EXPIRED", "CANCELLED"):
@@ -494,7 +569,7 @@ async def sync_payment_from_provider(
             actor_role="system",
             actor_type="system",
             action=f"payment.{mapped}",
-            task_id=str(booking_doc["_id"]),
+            task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
             note=f"Cashfree link {payment_doc['link_id']} status {link_status}",
         )
         return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
@@ -548,8 +623,10 @@ async def handle_cashfree_webhook(
         )
         raw_payment["order_id"] = str(order_block["order_id"])
 
-    booking_doc = await tdb["bookings"].find_one({"_id": ObjectId(str(raw_payment["booking_id"]))})
-    if booking_doc is None:
+    booking_doc = None
+    if raw_payment.get("booking_id"):
+        booking_doc = await tdb["bookings"].find_one({"_id": ObjectId(str(raw_payment["booking_id"]))})
+    if booking_doc is None and raw_payment.get("kind") != "extension":
         return {"status": "ignored"}
 
     await sync_payment_from_provider(tdb, booking_doc, raw_payment)

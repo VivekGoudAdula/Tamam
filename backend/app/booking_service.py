@@ -177,6 +177,7 @@ def _serialize_booking(doc: dict[str, Any], *, mask_contact: bool = False) -> di
         "concierge_session_id": doc.get("concierge_session_id"),
         "preferences": doc.get("preferences") or {},
         "preference_results": doc.get("preference_results") or {},
+        "modifications": doc.get("modifications") or [],
         "created_at": _utc_iso(doc.get("created_at")),
     }
 
@@ -209,6 +210,10 @@ async def get_booking_settings(db: TenantDatabase) -> dict[str, Any]:
             if doc.get("late_cancellation_percent") is not None
             else 100.0
         ),
+        "auto_approve_extensions": bool(doc.get("auto_approve_extensions", False)),
+        "extension_payment_expiry_minutes": int(doc.get("extension_payment_expiry_minutes") or 120),
+        "early_departure_refund_policy": str(doc.get("early_departure_refund_policy") or "non_refundable"),
+        "early_departure_auto_refund": bool(doc.get("early_departure_auto_refund", False)),
     }
 
 
@@ -242,6 +247,10 @@ async def update_booking_settings(
             if payload.get("late_cancellation_percent") is not None
             else 100.0
         ),
+        "auto_approve_extensions": bool(payload.get("auto_approve_extensions", False)),
+        "extension_payment_expiry_minutes": int(payload.get("extension_payment_expiry_minutes") or 120),
+        "early_departure_refund_policy": str(payload.get("early_departure_refund_policy") or "non_refundable"),
+        "early_departure_auto_refund": bool(payload.get("early_departure_auto_refund", False)),
         "updated_at": datetime.now(UTC),
     }
     await db["settings"].update_one(

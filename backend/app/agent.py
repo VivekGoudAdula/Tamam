@@ -105,6 +105,7 @@ Operational rules:
 16. Priority rules: water leaks, no AC, no hot water, or safety/security issues must be "high" or "urgent". Routine items (towels, pillows, amenities, dining, taxi) must be "normal".
 17. Guest confirmation / issue reporting: if a completed task is awaiting confirmation (verification="pending" from get_open_requests) and the guest says it went well, call confirm_task(task_id). If the guest says it was not resolved or never arrived, call report_issue(task_id, note) and tell them the team is on it.
 18. Checkout & Feedback: If the guest asks how to check out or says "check me out", call `propose_checkout` to show the Check out card and state the check-out time policy. You NEVER check anyone out yourself (the guest's click commits). Late checkout requests still require `request_approval`. Never write, edit, or promise anything about guest feedback.
+18b. Stay Extension & Early Departure: If an in-house guest asks to extend their stay or add nights, call `propose_extension(new_check_out, new_check_out_weekday)` (read-only) and tell them to press "Request extension" on the card; if they say "yes" or "confirm" after a card is shown, point them to that button. If they ask to leave/check out earlier, call `propose_early_departure(date, date_weekday, time)` and tell them to press "Check out earlier" on the card. Never say "approved", "confirmed", or promise a free extension/refund. If a pre-arrival guest asks to extend, explain extensions apply once checked in (in-house) and offer their booking management link.
 19. Always reply in {reply_language}, whatever language the guest writes in and whatever language tool results are in. Translate tool facts into {reply_language}; keep restaurant names, times and numbers exactly as returned."""
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -178,6 +179,39 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_extension",
+            "description": "Read-only check and pricing for extending the guest's stay to new_check_out. Returns a proposal card (creates nothing).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "new_check_out": {"type": "string", "description": "New check-out date YYYY-MM-DD."},
+                    "new_check_out_weekday": {"type": "string", "description": "Weekday name for new_check_out."},
+                },
+                "required": ["new_check_out", "new_check_out_weekday"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_early_departure",
+            "description": "Read-only proposal card for checking out earlier on a given date and optional time (creates nothing).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "New earlier check-out date YYYY-MM-DD."},
+                    "date_weekday": {"type": "string", "description": "Weekday name for date."},
+                    "time": {"type": "string", "description": "Optional departure time HH:MM."},
+                },
+                "required": ["date", "date_weekday"],
                 "additionalProperties": False,
             },
         },
@@ -741,6 +775,57 @@ async def _execute_tool(
             },
         }
 
+    if name == "propose_extension":
+        from app.stay_modification_service import propose_extension
+        from app.platform import get_hotel_by_id
+        from datetime import date as _date_cls
+
+        new_co_str = str(args.get("new_check_out") or "").strip()
+        wk_str = str(args.get("new_check_out_weekday") or "").strip().lower()
+        try:
+            d_parsed = _date_cls.fromisoformat(new_co_str)
+        except ValueError:
+            return args, {"ok": False, "error": f"Invalid date '{new_co_str}'. Use YYYY-MM-DD."}
+        expected_wk = d_parsed.strftime("%A").lower()
+        if not wk_str or (wk_str != expected_wk and wk_str[:3] != expected_wk[:3]):
+            return args, {
+                "ok": False,
+                "error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with new_check_out_weekday '{d_parsed.strftime('%A')}'.",
+            }
+        res_doc = await db["reservations"].find_one(
+            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}}
+        )
+        if not res_doc:
+            return args, {"ok": False, "error": "No active reservation found for this stay."}
+        hotel_doc = await get_hotel_by_id(db["reservations"]._col.database, getattr(db, "hotel_id", "") or "") or {}
+        return args, await propose_extension(db, hotel_doc, res_doc, new_check_out_str=new_co_str)
+
+    if name == "propose_early_departure":
+        from app.stay_modification_service import propose_early_departure
+        from app.platform import get_hotel_by_id
+        from datetime import date as _date_cls
+
+        date_str = str(args.get("date") or "").strip()
+        wk_str = str(args.get("date_weekday") or "").strip().lower()
+        time_str = str(args.get("time") or "").strip() or None
+        try:
+            d_parsed = _date_cls.fromisoformat(date_str)
+        except ValueError:
+            return args, {"ok": False, "error": f"Invalid date '{date_str}'. Use YYYY-MM-DD."}
+        expected_wk = d_parsed.strftime("%A").lower()
+        if not wk_str or (wk_str != expected_wk and wk_str[:3] != expected_wk[:3]):
+            return args, {
+                "ok": False,
+                "error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with date_weekday '{d_parsed.strftime('%A')}'.",
+            }
+        res_doc = await db["reservations"].find_one(
+            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}}
+        )
+        if not res_doc:
+            return args, {"ok": False, "error": "No active reservation found for this stay."}
+        hotel_doc = await get_hotel_by_id(db["reservations"]._col.database, getattr(db, "hotel_id", "") or "") or {}
+        return args, await propose_early_departure(db, hotel_doc, res_doc, date_str=date_str, time_str=time_str)
+
     if name == "get_my_table_booking":
         doc = await db["table_bookings"].find_one({"guest_id": guest_id}, sort=[("created_at", -1)])
         if not doc:
@@ -1179,6 +1264,8 @@ async def run_guest_agent(
     created_approvals: list[dict[str, Any]] = []
     table_cards: list[dict[str, Any]] = []
     checkout_cards: list[dict[str, Any]] = []
+    extension_cards: list[dict[str, Any]] = []
+    early_departure_cards: list[dict[str, Any]] = []
     reply_text = ""
     error_text: str | None = None
     fallback_used = False
@@ -1248,6 +1335,10 @@ async def run_guest_agent(
                     table_cards.append(card)
                 if fn_name == "propose_checkout" and isinstance(result, dict) and result.get("ok") and isinstance(result.get("card"), dict):
                     checkout_cards.append(dict(result["card"]))
+                if fn_name == "propose_extension" and isinstance(result, dict) and result.get("ok") and isinstance(result.get("card"), dict):
+                    extension_cards.append(dict(result["card"]))
+                if fn_name == "propose_early_departure" and isinstance(result, dict) and result.get("ok") and isinstance(result.get("card"), dict):
+                    early_departure_cards.append(dict(result["card"]))
                 messages.append(
                     {
                         "role": "tool",
@@ -1385,4 +1476,6 @@ async def run_guest_agent(
         "tasks_created": created_tasks,
         "table_cards": table_cards,
         "checkout_cards": checkout_cards,
+        "extension_cards": extension_cards,
+        "early_departure_cards": early_departure_cards,
     }

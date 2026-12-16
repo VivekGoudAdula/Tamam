@@ -32,6 +32,7 @@ from app.schemas import (
     StaffUpdateRequest,
     TranslationRateRequest,
     UserOut,
+    VoiceSettingsUpdateRequest,
 )
 from app.staff_service import (
     DEFAULT_CAPACITY,
@@ -330,6 +331,61 @@ async def approve_request(
 
     note = payload.note.strip() if payload and payload.note else None
     now = datetime.now(UTC)
+    details = doc.get("details") if isinstance(doc.get("details"), dict) else {}
+    kind = details.get("kind")
+
+    if kind == "extension" and details.get("extension_id"):
+        from app.db import db_manager
+        from app.platform import get_hotel_by_id
+        from app.stay_modification_service import approve_extension_request
+
+        hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+        await approve_extension_request(
+            db,
+            hotel_doc,
+            str(details["extension_id"]),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            note=note,
+        )
+        await db["approvals"].update_one(
+            {"_id": oid},
+            {
+                "$set": {
+                    "status": "approved",
+                    "decision_note": note,
+                    "decided_by": current_user.id,
+                    "decided_at": now,
+                }
+            },
+        )
+        await record_audit_event(
+            db,
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            actor_type="user",
+            action="approval.approved",
+            task_id=approval_id,
+            status_before="pending",
+            status_after="approved",
+            note=note,
+        )
+        updated = await db["approvals"].find_one({"_id": oid})
+        return serialize_approval(updated)
+
+    if kind == "early_departure_refund" and details.get("booking_id"):
+        from app.payment_service import refund_booking_amount
+
+        b_doc = await db["bookings"].find_one({"_id": parse_object_id(str(details["booking_id"]), "Booking")})
+        if b_doc:
+            await refund_booking_amount(
+                db,
+                b_doc,
+                amount=float(details.get("refund_amount") or 0.0),
+                reason=note or "Early departure unused nights refund approved by manager",
+                actor_id=current_user.id,
+                actor_role=current_user.role,
+            )
 
     task = await create_task_record(
         db,
@@ -391,6 +447,76 @@ async def approve_request(
         note=note,
     )
 
+    updated = await db["approvals"].find_one({"_id": oid})
+    return serialize_approval(updated)
+
+
+@router.post("/approvals/{approval_id}/reject")
+async def reject_request(
+    approval_id: str,
+    current_user: ManagerUser,
+    payload: ApprovalRejectRequest,
+) -> dict[str, Any]:
+    """Reject/decline a pending approval request and notify the guest."""
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
+    oid = parse_object_id(approval_id, "Approval")
+    doc = await db["approvals"].find_one({"_id": oid})
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval not found")
+    if doc["status"] != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Approval already {doc['status']}")
+
+    reason = payload.reason.strip()
+    now = datetime.now(UTC)
+    details = doc.get("details") if isinstance(doc.get("details"), dict) else {}
+    if details.get("kind") == "extension" and details.get("extension_id"):
+        from app.stay_modification_service import decline_extension_request
+
+        await decline_extension_request(
+            db, str(details["extension_id"]), actor_id=current_user.id, reason=reason
+        )
+    else:
+        reply_language = await _get_guest_reply_language(db, doc["guest_id"])
+        chat_text = format_approval_chat_message(
+            approved=False,
+            summary=doc["summary"],
+            note_or_reason=reason,
+            reply_language=reply_language,
+        )
+        await db["chat_messages"].insert_one(
+            {
+                "guest_id": doc["guest_id"],
+                "role": "assistant",
+                "content": chat_text,
+                "tasks_created": [],
+                "channel": "web",
+                "created_at": now,
+            }
+        )
+
+    await db["approvals"].update_one(
+        {"_id": oid},
+        {
+            "$set": {
+                "status": "rejected",
+                "decision_note": reason,
+                "decided_by": current_user.id,
+                "decided_at": now,
+            }
+        },
+    )
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="approval.rejected",
+        task_id=approval_id,
+        status_before="pending",
+        status_after="rejected",
+        note=reason,
+    )
     updated = await db["approvals"].find_one({"_id": oid})
     return serialize_approval(updated)
 
@@ -1304,4 +1430,157 @@ async def checkout_reservation(
             task_id=reservation_id,
         )
     return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
+
+
+@router.get("/voice/calls")
+async def list_manager_voice_calls(current_user: ManagerUser) -> dict[str, Any]:
+    """Return voice call history, transcripts, and monthly minutes usage vs cap."""
+    from app.voice_service import get_monthly_voice_minutes, get_voice_settings
+
+    db = get_user_tenant_db(current_user)
+    settings = await get_voice_settings(db)
+    used_minutes = await get_monthly_voice_minutes(db)
+    docs = await db["voice_calls"].find({}).sort("started_at", -1).to_list(length=200)
+    calls = []
+    for d in docs:
+        calls.append(
+            {
+                "id": str(d["_id"]),
+                "call_id": d.get("call_id", ""),
+                "caller_masked": d.get("caller_masked", ""),
+                "verified": bool(d.get("verified", False)),
+                "verification_method": d.get("verification_method"),
+                "room_number": d.get("room_number"),
+                "language": d.get("language", "en"),
+                "status": d.get("status", "active"),
+                "duration_seconds": int(d.get("duration_seconds") or 0),
+                "turns": int(d.get("turns") or 0),
+                "outcome": d.get("outcome", "active"),
+                "termination_reason": d.get("termination_reason", ""),
+                "tasks_created": d.get("tasks_created", []),
+                "errors": d.get("errors", []),
+                "bolna_credits": float(d.get("bolna_credits") or d.get("cost_estimate") or 0.0),
+                "time_to_first_audio_ms": d.get("time_to_first_audio_ms"),
+                "summary": d.get("summary"),
+                "transcript": d.get("transcript", []),
+                "started_at": d["started_at"].isoformat() if isinstance(d.get("started_at"), datetime) else None,
+                "ended_at": d["ended_at"].isoformat() if isinstance(d.get("ended_at"), datetime) else None,
+            }
+        )
+    return {
+        "minutes_used": used_minutes,
+        "monthly_minutes_cap": settings["monthly_minutes_cap"],
+        "calls": calls,
+    }
+
+
+@router.get("/voice/settings")
+async def read_manager_voice_settings(current_user: ManagerUser) -> dict[str, Any]:
+    """Return per-hotel voice settings, generated URLs, and account status."""
+    from app.bolna_client import get_account
+    from app.voice_service import get_voice_settings
+
+    vs = await get_voice_settings(get_user_tenant_db(current_user))
+    base_url = get_settings().app_base_url.rstrip("/")
+    tok = vs["voice_token"]
+    vs["turn_url"] = f"{base_url}/voice/turn/{tok}"
+    vs["events_url"] = f"{base_url}/voice/events/{tok}"
+    vs["account"] = await get_account()
+    return vs
+
+
+@router.put("/voice/settings")
+async def save_manager_voice_settings(
+    payload: VoiceSettingsUpdateRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Update per-hotel voice settings."""
+    from app.bolna_client import get_account
+    from app.voice_service import update_voice_settings
+
+    ensure_not_support_view(current_user)
+    vs = await update_voice_settings(
+        get_user_tenant_db(current_user), payload.model_dump(), actor_id=current_user.id
+    )
+    base_url = get_settings().app_base_url.rstrip("/")
+    tok = vs["voice_token"]
+    vs["turn_url"] = f"{base_url}/voice/turn/{tok}"
+    vs["events_url"] = f"{base_url}/voice/events/{tok}"
+    vs["account"] = await get_account()
+    return vs
+
+
+@router.post("/voice/settings/regenerate-token")
+async def regenerate_manager_voice_token(current_user: ManagerUser) -> dict[str, Any]:
+    """Regenerate the per-hotel voice webhook token."""
+    from app.bolna_client import get_account
+    from app.voice_service import regenerate_voice_token
+
+    ensure_not_support_view(current_user)
+    vs = await regenerate_voice_token(get_user_tenant_db(current_user), actor_id=current_user.id)
+    base_url = get_settings().app_base_url.rstrip("/")
+    tok = vs["voice_token"]
+    vs["turn_url"] = f"{base_url}/voice/turn/{tok}"
+    vs["events_url"] = f"{base_url}/voice/events/{tok}"
+    vs["account"] = await get_account()
+    return vs
+
+
+@router.post("/voice/calls/{call_id}/callback")
+async def trigger_manager_voice_callback(call_id: str, current_user: ManagerUser) -> dict[str, Any]:
+    """Place an outbound callback call for a guest who requested a callback."""
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+    from app.voice_service import place_callback_call
+
+    ensure_not_support_view(current_user)
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    return await place_callback_call(
+        get_user_tenant_db(current_user), hotel_doc, call_id=call_id, actor_id=current_user.id
+    )
+
+
+@router.get("/voice/outbox")
+async def list_manager_voice_outbox(current_user: ManagerUser) -> list[dict[str, Any]]:
+    """List SMS/email links generated during voice calls (including undelivered queued_for_desk links)."""
+    db = get_user_tenant_db(current_user)
+    docs = await db["voice_outbox"].find({}).sort("created_at", -1).to_list(length=200)
+    return [
+        {
+            "id": str(d["_id"]),
+            "call_id": d.get("call_id", ""),
+            "caller_masked": d.get("caller_masked", ""),
+            "channel": d.get("channel", "sms"),
+            "link_url": d.get("link_url", ""),
+            "summary": d.get("summary", ""),
+            "status": d.get("status", "queued_for_desk"),
+            "provider": d.get("provider", ""),
+            "created_at": d["created_at"].isoformat() if isinstance(d.get("created_at"), datetime) else None,
+        }
+        for d in docs
+    ]
+
+
+@router.post("/voice/outbox/{outbox_id}/mark-sent")
+async def mark_voice_outbox_sent(outbox_id: str, current_user: ManagerUser) -> dict[str, Any]:
+    """Mark a queued_for_desk outbox link as manually sent by the front desk."""
+    ensure_not_support_view(current_user)
+    db = get_user_tenant_db(current_user)
+    oid = parse_object_id(outbox_id, "OutboxItem")
+    now = datetime.now(UTC)
+    res = await db["voice_outbox"].update_one(
+        {"_id": oid},
+        {"$set": {"status": "sent_by_desk", "sent_by": current_user.id, "updated_at": now}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Outbox item not found")
+    await record_audit_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        actor_type="user",
+        action="voice.outbox_marked_sent",
+        task_id=outbox_id,
+    )
+    return {"ok": True, "id": outbox_id, "status": "sent_by_desk"}
 

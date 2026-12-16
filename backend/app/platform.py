@@ -17,6 +17,7 @@ DEFAULT_HOTEL_MODULES: dict[str, bool] = {
     "tables": False,
     "feedback": False,
     "leads_concierge": False,
+    "voice": False,
 }
 
 
@@ -31,6 +32,7 @@ def resolve_hotel_modules(doc: dict[str, Any] | None) -> dict[str, bool]:
         "tables": bool(raw.get("tables", False)),
         "feedback": bool(raw.get("feedback", False)),
         "leads_concierge": bool(raw.get("leads_concierge", False)),
+        "voice": bool(raw.get("voice", False)),
     }
 
 

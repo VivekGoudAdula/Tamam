@@ -36,6 +36,16 @@ interface BookingRow {
   payment_method?: string | null;
   payment_status?: string | null;
   source?: "web" | "concierge";
+  modifications?: {
+    type: string;
+    old_check_out: string;
+    new_check_out: string;
+    extra_nights?: number;
+    unused_nights?: number;
+    amount?: number;
+    currency?: string;
+    at: string;
+  }[];
   created_at: string | null;
 }
 
@@ -532,6 +542,21 @@ export function BookingsTab() {
                 ))
               )}
             </div>
+
+            {detail.booking.modifications && detail.booking.modifications.length > 0 && (
+              <div className="space-y-1.5 border-t border-gold-500/20 pt-3">
+                <div className="font-semibold uppercase tracking-wider text-gold-300">Stay modifications</div>
+                <ul className="space-y-1 text-xs">
+                  {detail.booking.modifications.map((m, idx) => (
+                    <li key={idx} className="rounded-lg border border-gold-500/20 bg-navy-900/50 px-2.5 py-1.5 text-slate-200">
+                      <span className="font-semibold capitalize text-gold-300">{m.type.replace("_", " ")}</span>:{" "}
+                      {m.old_check_out} → {m.new_check_out}
+                      {m.amount !== undefined ? ` (${m.currency || ""} ${m.amount})` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="space-y-2 border-t border-gold-500/20 pt-3">
               <div className="font-semibold uppercase tracking-wider text-gold-300">Audit trail</div>

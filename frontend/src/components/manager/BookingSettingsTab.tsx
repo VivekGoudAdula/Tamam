@@ -21,6 +21,10 @@ interface BookingSettings {
   max_children: number;
   late_cancellation_rule: "no_refund" | "first_night_retained" | "percentage_retained";
   late_cancellation_percent: number;
+  auto_approve_extensions?: boolean;
+  extension_payment_expiry_minutes?: number;
+  early_departure_refund_policy?: "non_refundable" | "refund_on_request";
+  early_departure_auto_refund?: boolean;
 }
 
 /**
@@ -40,6 +44,10 @@ export function BookingSettingsTab() {
     max_children: 4,
     late_cancellation_rule: "no_refund",
     late_cancellation_percent: 100,
+    auto_approve_extensions: false,
+    extension_payment_expiry_minutes: 120,
+    early_departure_refund_policy: "non_refundable",
+    early_departure_auto_refund: false,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -198,6 +206,63 @@ export function BookingSettingsTab() {
                   }
                 />
               )}
+            </div>
+          </Card>
+
+          <Card className="space-y-4">
+            <h3 className="text-sm font-semibold text-navy-950">Stay Extensions & Early Departure</h3>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-line bg-sand/30 px-3 py-2 text-xs text-ink">
+                <span>Auto-approve same-room extensions</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.auto_approve_extensions)}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, auto_approve_extensions: e.target.checked }))
+                  }
+                />
+              </label>
+              <Input
+                label="Extension payment expiry (minutes)"
+                type="number"
+                min={15}
+                max={1440}
+                value={form.extension_payment_expiry_minutes ?? 120}
+                onChange={(e) =>
+                  setForm((p) => ({
+                    ...p,
+                    extension_payment_expiry_minutes: Number(e.target.value) || 120,
+                  }))
+                }
+              />
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted">
+                  Early departure unused nights policy
+                </label>
+                <select
+                  className="w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink"
+                  value={form.early_departure_refund_policy || "non_refundable"}
+                  onChange={(e) =>
+                    setForm((p) => ({
+                      ...p,
+                      early_departure_refund_policy: e.target.value as "non_refundable" | "refund_on_request",
+                    }))
+                  }
+                >
+                  <option value="non_refundable">Unused nights non-refundable</option>
+                  <option value="refund_on_request">Refund on request (manager approval)</option>
+                </select>
+              </div>
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-line bg-sand/30 px-3 py-2 text-xs text-ink">
+                <span>Auto-refund unused nights on early departure</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.early_departure_auto_refund)}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, early_departure_auto_refund: e.target.checked }))
+                  }
+                />
+              </label>
             </div>
           </Card>
 

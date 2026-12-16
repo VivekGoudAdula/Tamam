@@ -455,10 +455,21 @@ async def process_checkout_and_feedback_tick(
             except Exception as exc:
                 logger.warning("Auto-checkout failed for reservation %s: %s", res.get("_id"), exc)
 
+    # 1b. Expire unpaid stay extension payment links
+    from app.stay_modification_service import expire_stale_extensions
+
+    await expire_stale_extensions(db)
+
     # 2. Feedback emails/reminders/expiry only run when feedback module is enabled
     from app.platform import resolve_hotel_modules
 
-    if not resolve_hotel_modules(hotel_doc)["feedback"]:
+    mods = resolve_hotel_modules(hotel_doc)
+    if mods["voice"]:
+        from app.voice_service import reconcile_stale_voice_calls
+
+        await reconcile_stale_voice_calls(db, hotel_doc)
+
+    if not mods["feedback"]:
         return
 
     await db["feedback_requests"].update_many(

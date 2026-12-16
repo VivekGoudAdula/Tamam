@@ -41,6 +41,9 @@ TENANT_COLLECTIONS: frozenset[str] = frozenset(
         "email_events",
         "table_bookings",
         "feedback_requests",
+        "stay_extensions",
+        "voice_calls",
+        "voice_outbox",
     }
 )
 

@@ -11,8 +11,10 @@ from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_user
 from app.safety import redact_pii
 from app.schemas import (
     GuestChatRequest,
+    GuestEarlyDepartureRequest,
     GuestLanguageUpdate,
     GuestRequestCreate,
+    GuestStayExtensionRequest,
     GuestTableBookingCreateRequest,
     TaskActionNote,
     UserOut,
@@ -92,6 +94,8 @@ def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
         "tasks_created": doc.get("tasks_created", []),
         "table_cards": doc.get("table_cards", []),
         "checkout_cards": doc.get("checkout_cards", []),
+        "extension_cards": doc.get("extension_cards", []),
+        "early_departure_cards": doc.get("early_departure_cards", []),
         "channel": doc.get("channel", "web"),
         "created_at": doc["created_at"].isoformat(),
     }
@@ -388,6 +392,8 @@ async def post_guest_chat(
                     "tasks_created": existing_assistant.get("tasks_created", []),
                     "table_cards": existing_assistant.get("table_cards", []),
                     "checkout_cards": existing_assistant.get("checkout_cards", []),
+                    "extension_cards": existing_assistant.get("extension_cards", []),
+                    "early_departure_cards": existing_assistant.get("early_departure_cards", []),
                 }
 
     # Fetch recent chat history for context (never includes other guests).
@@ -436,6 +442,8 @@ async def post_guest_chat(
                 "tasks_created": task_chips,
                 "table_cards": result.get("table_cards", []),
                 "checkout_cards": result.get("checkout_cards", []),
+                "extension_cards": result.get("extension_cards", []),
+                "early_departure_cards": result.get("early_departure_cards", []),
                 "channel": "web",
                 "created_at": assistant_ts,
             },
@@ -449,6 +457,8 @@ async def post_guest_chat(
         "tasks_created": result["tasks_created"],
         "table_cards": result.get("table_cards", []),
         "checkout_cards": result.get("checkout_cards", []),
+        "extension_cards": result.get("extension_cards", []),
+        "early_departure_cards": result.get("early_departure_cards", []),
     }
 
 
@@ -589,4 +599,55 @@ async def guest_self_checkout(current_user: GuestUser) -> dict[str, Any]:
         source="guest",
         actor_id=current_user.id,
         actor_role="guest",
+    )
+
+
+@router.post("/stay-extension", status_code=status.HTTP_201_CREATED)
+async def guest_request_stay_extension(
+    payload: GuestStayExtensionRequest,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Create a stay extension request (and manager approval or auto-approval) on guest click."""
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+    from app.stay_modification_service import request_extension
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    return await request_extension(
+        db,
+        hotel_doc,
+        reservation,
+        guest_id=current_user.id,
+        new_check_out_str=payload.new_check_out,
+        target_room_number=payload.target_room_number,
+    )
+
+
+@router.post("/early-departure")
+async def guest_confirm_early_departure(
+    payload: GuestEarlyDepartureRequest,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Move check-out earlier (running checkout if today) and create refund approval if requested."""
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+    from app.stay_modification_service import confirm_early_departure
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+    return await confirm_early_departure(
+        db,
+        hotel_doc,
+        reservation,
+        guest_id=current_user.id,
+        date_str=payload.date,
+        time_str=payload.time,
+        request_refund=payload.request_refund,
     )

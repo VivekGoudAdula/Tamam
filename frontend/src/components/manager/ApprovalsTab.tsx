@@ -159,6 +159,24 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
                   <div className="mt-1 text-[11px] text-danger">
                     Rule: {item.triggering_rule}
                   </div>
+                  {item.details && (item.details.kind === "extension" || item.details.kind === "early_departure_refund") && (
+                    <div className="mt-2 rounded-lg border border-gold-500/30 bg-sand/40 p-2 text-xs text-ink">
+                      {typeof item.details.stay_summary === "string" && (
+                        <div>{item.details.stay_summary}</div>
+                      )}
+                      {Boolean(item.details.price_snapshot) && typeof item.details.price_snapshot === "object" && (
+                        <div className="mt-1 font-semibold">
+                          Extension total: {(item.details.price_snapshot as { currency?: string; total?: number }).currency}{" "}
+                          {(item.details.price_snapshot as { currency?: string; total?: number }).total}
+                        </div>
+                      )}
+                      {item.details.kind === "early_departure_refund" && (
+                        <div className="mt-1 font-semibold">
+                          Requested refund: {String(item.details.currency || "")} {String(item.details.refund_amount || 0)}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {rejectingId === item.id ? (

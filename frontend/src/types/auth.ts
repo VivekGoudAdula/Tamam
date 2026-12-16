@@ -19,6 +19,7 @@ export interface User {
     tables: boolean;
     feedback: boolean;
     leads_concierge: boolean;
+    voice?: boolean;
   };
 }
 

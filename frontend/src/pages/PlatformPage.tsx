@@ -75,6 +75,7 @@ interface HotelRow {
     tables: boolean;
     feedback: boolean;
     leads_concierge: boolean;
+    voice?: boolean;
   };
 }
 
@@ -762,6 +763,7 @@ export function PlatformPage() {
                     ["tables", "Table Bookings"],
                     ["feedback", "Guest Feedback"],
                     ["leads_concierge", "Ask Tamam & Leads"],
+                    ["voice", "Voice Agent"],
                   ] as const
                 ).map(([key, label]) => {
                   const mods = detail.hotel.modules || {
@@ -770,6 +772,7 @@ export function PlatformPage() {
                     tables: false,
                     feedback: false,
                     leads_concierge: false,
+                    voice: false,
                   };
                   const active = Boolean(mods[key]);
                   return (
@@ -792,6 +795,7 @@ export function PlatformPage() {
                               tables: next.tables,
                               feedback: next.feedback,
                               leads_concierge: next.leads_concierge,
+                              voice: Boolean(next.voice),
                             }),
                           });
                           setToast(`${label} ${next[key] ? "enabled" : "disabled"} for ${detail.hotel.name}.`);

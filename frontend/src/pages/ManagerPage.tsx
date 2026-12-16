@@ -34,6 +34,7 @@ import { BookingsTab } from "../components/manager/BookingsTab";
 import { ConciergeTab } from "../components/manager/ConciergeTab";
 import { DiningTab } from "../components/manager/DiningTab";
 import { FeedbackTab } from "../components/manager/FeedbackTab";
+import { VoiceTab } from "../components/manager/VoiceTab";
 import { HotelSetupTab } from "../components/manager/HotelSetupTab";
 import { LeadsInboxTab } from "../components/manager/LeadsInboxTab";
 import { OverviewTab } from "../components/manager/OverviewTab";
@@ -64,6 +65,7 @@ type ManagerTab =
   | "leads"
   | "concierge"
   | "feedback"
+  | "voice"
   | "approvals"
   | "alerts"
   | "scorecard"
@@ -247,6 +249,7 @@ export function ManagerPage() {
             ]
           : []),
         ...(!mods || mods.feedback ? [{ key: "feedback" as const, label: "Feedback", icon: Star }] : []),
+        ...(mods?.voice ? [{ key: "voice" as const, label: "Voice & Calls", icon: MessageSquare }] : []),
       ],
     },
     {
@@ -414,13 +417,13 @@ export function ManagerPage() {
                         <span>{alert.summary}</span>
                       </div>
                     </div>
-                    <Button
-                      size="sm"
+                    <button
+                      type="button"
                       onClick={() => void handleAcknowledgeAlert(alert.id)}
-                      className="bg-white text-danger border-white hover:bg-ivory"
+                      className="shrink-0 rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-red-700 shadow-sm transition hover:bg-red-50"
                     >
                       Acknowledge
-                    </Button>
+                    </button>
                   </div>
                 ))}
               </div>
@@ -447,6 +450,7 @@ export function ManagerPage() {
               {activeTab === "leads" && <LeadsInboxTab />}
               {activeTab === "concierge" && <ConciergeTab />}
               {activeTab === "feedback" && <FeedbackTab />}
+              {activeTab === "voice" && <VoiceTab />}
               {activeTab === "scorecard" && <ScorecardTab />}
               {activeTab === "roi" && <RoiCalculatorTab />}
               {activeTab === "audit" && <AuditLogTab />}

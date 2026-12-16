@@ -59,6 +59,50 @@ interface CheckoutProposalCard {
   };
 }
 
+interface ExtensionProposalCard {
+  card_id?: string;
+  type: "extension_proposal";
+  booking_code: string;
+  room_number: string;
+  room_type: string;
+  old_check_out: string;
+  old_check_out_label: string;
+  new_check_out: string;
+  new_check_out_label: string;
+  extra_nights: number;
+  room_available: boolean;
+  alternative_rooms: string[];
+  price_snapshot: {
+    currency: string;
+    nightly_rate: number;
+    nights: number;
+    subtotal: number;
+    tax_lines: { name: string; percent: number; amount: number }[];
+    per_night_fee: { name: string; total_amount: number } | null;
+    total: number;
+  };
+  policy_text: string;
+  auto_approve: boolean;
+}
+
+interface EarlyDepartureProposalCard {
+  card_id?: string;
+  type: "early_departure_proposal";
+  booking_code: string;
+  room_number: string;
+  room_type: string;
+  old_check_out: string;
+  old_check_out_label: string;
+  new_check_out: string;
+  new_check_out_label: string;
+  departure_time: string;
+  unused_nights: number;
+  unused_estimate: number;
+  currency: string;
+  refund_policy: "non_refundable" | "refund_on_request";
+  policy_text: string;
+}
+
 interface ChatMessage {
   id: string;
   client_message_id?: string | null;
@@ -67,6 +111,8 @@ interface ChatMessage {
   tasks_created: ChatTaskChip[];
   table_cards?: TableProposalCard[];
   checkout_cards?: CheckoutProposalCard[];
+  extension_cards?: ExtensionProposalCard[];
+  early_departure_cards?: EarlyDepartureProposalCard[];
   channel?: string;
   created_at: string;
   status?: "sending" | "sent" | "failed";
@@ -79,6 +125,8 @@ interface ChatPostResponse {
   tasks_created: TaskItem[];
   table_cards?: TableProposalCard[];
   checkout_cards?: CheckoutProposalCard[];
+  extension_cards?: ExtensionProposalCard[];
+  early_departure_cards?: EarlyDepartureProposalCard[];
 }
 
 interface StayInfoPayload {
@@ -474,6 +522,8 @@ export function GuestPage() {
             tasks_created: res.tasks_created.map((t) => ({ id: t.id, title: t.title })),
             table_cards: res.table_cards || [],
             checkout_cards: res.checkout_cards || [],
+            extension_cards: res.extension_cards || [],
+            early_departure_cards: res.early_departure_cards || [],
             created_at: new Date().toISOString(),
             status: "sent" as const,
           },
@@ -547,6 +597,55 @@ export function GuestPage() {
       setChatError(err instanceof ApiError ? err.message : "Could not complete check-out");
     } finally {
       setCheckingOut(false);
+    }
+  }
+
+  async function handleRequestExtensionCard(card: ExtensionProposalCard) {
+    const cid = card.card_id || `ext-${card.new_check_out}`;
+    if (reservingCardId || reservedCardIds[cid]) return;
+    setReservingCardId(cid);
+    setChatError(null);
+    try {
+      const targetRoom = card.room_available ? card.room_number : card.alternative_rooms[0];
+      const extRes = await apiRequest<{ status: string; payment_url?: string }>("/guest/stay-extension", {
+        method: "POST",
+        body: JSON.stringify({
+          new_check_out: card.new_check_out,
+          target_room_number: targetRoom || undefined,
+        }),
+      });
+      setReservedCardIds((prev) => ({
+        ...prev,
+        [cid]: extRes.status === "approved_awaiting_payment" ? "Approved · Payment link sent" : "Requested",
+      }));
+      await Promise.all([loadStayInfo(), loadChat()]);
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not request stay extension");
+    } finally {
+      setReservingCardId(null);
+    }
+  }
+
+  async function handleConfirmEarlyDepartureCard(card: EarlyDepartureProposalCard, requestRefund: boolean) {
+    const cid = card.card_id || `edp-${card.new_check_out}`;
+    if (reservingCardId || reservedCardIds[cid]) return;
+    setReservingCardId(cid);
+    setChatError(null);
+    try {
+      await apiRequest("/guest/early-departure", {
+        method: "POST",
+        body: JSON.stringify({
+          date: card.new_check_out,
+          time: card.departure_time,
+          request_refund: requestRefund,
+        }),
+      });
+      setReservedCardIds((prev) => ({ ...prev, [cid]: "Check-out updated" }));
+      await Promise.all([loadStayInfo(), loadChat(), loadRequests()]);
+    } catch (err) {
+      setChatError(err instanceof ApiError ? err.message : "Could not update check-out date");
+    } finally {
+      setReservingCardId(null);
     }
   }
 
@@ -915,6 +1014,112 @@ export function GuestPage() {
                                   )}
                                 </div>
                               ))}
+                            </div>
+                          )}
+
+                          {!isUser && msg.extension_cards && msg.extension_cards.length > 0 && (
+                            <div className="mt-2.5 space-y-2 border-t border-gold-500/20 pt-2">
+                              {msg.extension_cards.map((ec, cIdx) => {
+                                const cid = ec.card_id || `ext-${ec.new_check_out}-${cIdx}`;
+                                const doneLabel = reservedCardIds[cid];
+                                return (
+                                  <div
+                                    key={cid}
+                                    className="rounded-xl border border-gold-500/45 bg-sand/60 p-3 text-xs text-navy-950"
+                                  >
+                                    <div className="font-display text-base font-semibold">
+                                      Extend Stay · +{ec.extra_nights} night{ec.extra_nights > 1 ? "s" : ""}
+                                    </div>
+                                    <div className="mt-0.5 text-muted">
+                                      {ec.old_check_out_label} → {ec.new_check_out_label}
+                                    </div>
+                                    <div className="mt-1 text-[11px] text-navy-900">
+                                      {ec.room_available
+                                        ? `Same room ${ec.room_number} (${ec.room_type}) available`
+                                        : `Room ${ec.room_number} taken · Move to ${ec.room_type} (${ec.alternative_rooms.join(", ")})`}
+                                    </div>
+                                    <div className="mt-1.5 space-y-0.5 border-t border-gold-500/20 pt-1.5 text-[11px]">
+                                      <div>
+                                        {ec.extra_nights} night(s) × {ec.price_snapshot.currency}{" "}
+                                        {ec.price_snapshot.nightly_rate}: {ec.price_snapshot.currency}{" "}
+                                        {ec.price_snapshot.subtotal}
+                                      </div>
+                                      {ec.price_snapshot.tax_lines.map((t, tIdx) => (
+                                        <div key={tIdx} className="text-muted">
+                                          {t.name} ({t.percent}%): {ec.price_snapshot.currency} {t.amount}
+                                        </div>
+                                      ))}
+                                      <div className="font-semibold text-navy-950">
+                                        Total: {ec.price_snapshot.currency} {ec.price_snapshot.total}
+                                      </div>
+                                    </div>
+                                    <div className="mt-1 text-[11px] text-muted">{ec.policy_text}</div>
+                                    {doneLabel ? (
+                                      <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-success">
+                                        <CheckCircle2 className="h-3.5 w-3.5" /> {doneLabel}
+                                      </div>
+                                    ) : (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        className="mt-2 min-h-[44px] w-full"
+                                        disabled={reservingCardId === cid}
+                                        onClick={() => void handleRequestExtensionCard(ec)}
+                                      >
+                                        {reservingCardId === cid ? "Submitting..." : "Request extension"}
+                                      </Button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {!isUser && msg.early_departure_cards && msg.early_departure_cards.length > 0 && (
+                            <div className="mt-2.5 space-y-2 border-t border-gold-500/20 pt-2">
+                              {msg.early_departure_cards.map((ed, cIdx) => {
+                                const cid = ed.card_id || `edp-${ed.new_check_out}-${cIdx}`;
+                                const doneLabel = reservedCardIds[cid];
+                                return (
+                                  <div
+                                    key={cid}
+                                    className="rounded-xl border border-gold-500/45 bg-sand/60 p-3 text-xs text-navy-950"
+                                  >
+                                    <div className="font-display text-base font-semibold">
+                                      Early Departure · Room {ed.room_number}
+                                    </div>
+                                    <div className="mt-0.5 text-muted">
+                                      New check-out: {ed.new_check_out_label} ({ed.departure_time})
+                                    </div>
+                                    <div className="mt-1 text-[11px] text-navy-900">
+                                      Unused nights: {ed.unused_nights} ({ed.currency} {ed.unused_estimate})
+                                    </div>
+                                    <div className="mt-1 text-[11px] text-muted">{ed.policy_text}</div>
+                                    {doneLabel ? (
+                                      <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-success">
+                                        <CheckCircle2 className="h-3.5 w-3.5" /> {doneLabel}
+                                      </div>
+                                    ) : (
+                                      <div className="mt-2 space-y-1.5">
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          className="min-h-[44px] w-full"
+                                          disabled={reservingCardId === cid}
+                                          onClick={() =>
+                                            void handleConfirmEarlyDepartureCard(
+                                              ed,
+                                              ed.refund_policy === "refund_on_request",
+                                            )
+                                          }
+                                        >
+                                          {reservingCardId === cid ? "Updating..." : "Check out earlier"}
+                                        </Button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>

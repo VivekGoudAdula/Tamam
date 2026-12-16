@@ -500,6 +500,25 @@ class BookingSettingsUpdateRequest(BaseModel):
     max_children: int = Field(default=4, ge=0, le=20)
     late_cancellation_rule: Literal["no_refund", "first_night_retained", "percentage_retained"] = "no_refund"
     late_cancellation_percent: float = Field(default=100.0, ge=0.0, le=100.0)
+    auto_approve_extensions: bool = False
+    extension_payment_expiry_minutes: int = Field(default=120, ge=15, le=1440)
+    early_departure_refund_policy: Literal["non_refundable", "refund_on_request"] = "non_refundable"
+    early_departure_auto_refund: bool = False
+
+
+class GuestStayExtensionRequest(BaseModel):
+    """Payload for POST /guest/stay-extension."""
+
+    new_check_out: str = Field(min_length=10, max_length=10)
+    target_room_number: str | None = Field(default=None, max_length=32)
+
+
+class GuestEarlyDepartureRequest(BaseModel):
+    """Payload for POST /guest/early-departure."""
+
+    date: str = Field(min_length=10, max_length=10)
+    time: str | None = Field(default=None, max_length=10)
+    request_refund: bool = False
 
 
 class PublicHoldCreateRequest(BaseModel):
@@ -655,3 +674,57 @@ class HotelModulesUpdateRequest(BaseModel):
     tables: bool = False
     feedback: bool = False
     leads_concierge: bool = False
+    voice: bool = False
+
+
+class VoiceTurnRequest(BaseModel):
+    """Payload for POST /voice/turn called by Bolna."""
+
+    call_id: str = Field(min_length=1, max_length=120)
+    caller_number: str = Field(default="", max_length=40)
+    dialed_number: str = Field(min_length=1, max_length=40)
+    utterance: str = Field(default="", max_length=1000)
+    language: str = Field(default="en", max_length=16)
+
+
+class VoiceTurnResponse(BaseModel):
+    """Response returned to Bolna from POST /voice/turn."""
+
+    speak: str
+    end_call: bool = False
+    transfer: str | None = None
+
+
+class VoiceEventRequest(BaseModel):
+    """Payload for POST /voice/events webhook from Bolna."""
+
+    event: str = Field(min_length=1, max_length=60)
+    call_id: str = Field(min_length=1, max_length=120)
+    dialed_number: str = Field(default="", max_length=40)
+    duration_seconds: int | None = Field(default=None, ge=0)
+    cost_estimate: float | None = Field(default=None, ge=0.0)
+    error: str | None = Field(default=None, max_length=500)
+
+
+class VoiceSettingsUpdateRequest(BaseModel):
+    """Manager configuration for the phone channel."""
+
+    bolna_agent_id: str = Field(default="", max_length=120)
+    dialed_number: str = Field(default="", max_length=40)
+    enabled_languages: list[str] = Field(default_factory=lambda: ["en"], max_length=10)
+    transfer_number: str = Field(default="", max_length=40)
+    after_hours_message: str = Field(
+        default="Our front desk is currently handling urgent calls. We have logged your callback request and will reach out shortly.",
+        max_length=400,
+    )
+    disclosure_text: str = Field(
+        default="This is Tamam, the AI assistant of {hotel}. This call may be transcribed.",
+        max_length=300,
+    )
+    recording_note: str = Field(
+        default="Audio is handled by the telephony provider; Tamam stores only redacted transcripts.",
+        max_length=300,
+    )
+    monthly_minutes_cap: int = Field(default=500, ge=10, le=50000)
+    business_hours_start: str = Field(default="00:00", max_length=5)
+    business_hours_end: str = Field(default="23:59", max_length=5)

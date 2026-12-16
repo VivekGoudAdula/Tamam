@@ -14,6 +14,7 @@ from bson import ObjectId
 
 from app.config import get_settings
 from app.safety import mask_email
+from app.tenant import TenantDatabase
 
 logger = logging.getLogger("tamam.email")
 
@@ -913,6 +914,87 @@ async def queue_table_booking_email(
     return "queued"
 
 
+async def queue_simple_stay_email(
+    tdb: TenantDatabase,
+    *,
+    hotel_doc: dict[str, Any],
+    to_email: str,
+    guest_name: str,
+    language: str,
+    email_type: str,
+    subject: str,
+    heading: str,
+    body_lines: list[str],
+    cta_label: str | None = None,
+    cta_url: str | None = None,
+    booking_code: str = "",
+) -> str:
+    """Queue a background stay modification email and record it in email_events."""
+    clean_email = to_email.strip()
+    if not clean_email:
+        return "skipped"
+    hotel_name = str(hotel_doc.get("name") or "Hotel")
+    lines_html = "".join(
+        f"<p style='margin:0 0 8px;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(line)}</p>"
+        for line in body_lines
+    )
+    cta_html = (
+        f"<tr><td align='center' style='padding:8px 28px 28px;'>"
+        f"<a href='{html.escape(cta_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{html.escape(cta_label or 'Continue')}</a>"
+        "</td></tr>"
+        if cta_url
+        else ""
+    )
+    html_body = (
+        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
+        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
+        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
+        "</td></tr>"
+        "<tr><td style='padding:28px 28px 16px;'>"
+        f"<h1 style='margin:0 0 12px;font-family:Georgia,\"Times New Roman\",serif;font-size:22px;color:#0B1426;'>{html.escape(heading)}</h1>"
+        f"<p style='margin:0 0 10px;font-size:14px;color:#0B1426;'>Dear {html.escape(guest_name)},</p>"
+        f"{lines_html}"
+        "</td></tr>"
+        f"{cta_html}"
+        "</table></td></tr></table></body></html>"
+    )
+    text_body = f"{hotel_name} — {heading}\n\nDear {guest_name},\n\n" + "\n".join(body_lines) + (f"\n\n{cta_url}\n" if cta_url else "\n")
+
+    now = datetime.now(UTC)
+    smtp_ready = is_smtp_configured()
+    event_doc = {
+        "booking_id": "",
+        "booking_code": booking_code,
+        "type": email_type,
+        "language": language,
+        "status": "queued" if smtp_ready else "failed",
+        "error": None if smtp_ready else "email not sent (SMTP not configured)",
+        "recipient_masked": mask_email(clean_email),
+        "subject": subject,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["email_events"].insert_one(event_doc)
+    if not smtp_ready:
+        return "not_configured"
+    asyncio.create_task(
+        _deliver_booking_email_with_retries(
+            hotel_id=tdb.hotel_id,
+            event_id=res.inserted_id,
+            to_email=clean_email,
+            from_name=hotel_name,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            ics_bytes=None,
+        )
+    )
+    return "queued"
+
+
 _FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
     "en": {
         "feedback_invite": {
@@ -1036,6 +1118,87 @@ async def queue_feedback_email(
             hotel_id=tdb.hotel_id,
             event_id=res.inserted_id,
             to_email=to_email,
+            from_name=hotel_name,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            ics_bytes=None,
+        )
+    )
+    return "queued"
+
+
+async def queue_simple_stay_email(
+    tdb: TenantDatabase,
+    *,
+    hotel_doc: dict[str, Any],
+    to_email: str,
+    guest_name: str,
+    language: str,
+    email_type: str,
+    subject: str,
+    heading: str,
+    body_lines: list[str],
+    cta_label: str | None = None,
+    cta_url: str | None = None,
+    booking_code: str = "",
+) -> str:
+    """Queue a background stay modification email and record it in email_events."""
+    clean_email = to_email.strip()
+    if not clean_email:
+        return "skipped"
+    hotel_name = str(hotel_doc.get("name") or "Hotel")
+    lines_html = "".join(
+        f"<p style='margin:0 0 8px;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(line)}</p>"
+        for line in body_lines
+    )
+    cta_html = (
+        f"<tr><td align='center' style='padding:8px 28px 28px;'>"
+        f"<a href='{html.escape(cta_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{html.escape(cta_label or 'Continue')}</a>"
+        "</td></tr>"
+        if cta_url
+        else ""
+    )
+    html_body = (
+        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
+        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
+        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
+        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
+        "</td></tr>"
+        "<tr><td style='padding:28px 28px 16px;'>"
+        f"<h1 style='margin:0 0 12px;font-family:Georgia,\"Times New Roman\",serif;font-size:22px;color:#0B1426;'>{html.escape(heading)}</h1>"
+        f"<p style='margin:0 0 10px;font-size:14px;color:#0B1426;'>Dear {html.escape(guest_name)},</p>"
+        f"{lines_html}"
+        "</td></tr>"
+        f"{cta_html}"
+        "</table></td></tr></table></body></html>"
+    )
+    text_body = f"{hotel_name} — {heading}\n\nDear {guest_name},\n\n" + "\n".join(body_lines) + (f"\n\n{cta_url}\n" if cta_url else "\n")
+
+    now = datetime.now(UTC)
+    smtp_ready = is_smtp_configured()
+    event_doc = {
+        "booking_id": "",
+        "booking_code": booking_code,
+        "type": email_type,
+        "language": language,
+        "status": "queued" if smtp_ready else "failed",
+        "error": None if smtp_ready else "email not sent (SMTP not configured)",
+        "recipient_masked": mask_email(clean_email),
+        "subject": subject,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = await tdb["email_events"].insert_one(event_doc)
+    if not smtp_ready:
+        return "not_configured"
+    asyncio.create_task(
+        _deliver_booking_email_with_retries(
+            hotel_id=tdb.hotel_id,
+            event_id=res.inserted_id,
+            to_email=clean_email,
             from_name=hotel_name,
             subject=subject,
             text_body=text_body,
