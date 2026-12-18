@@ -185,36 +185,9 @@ async def create_and_place_callback(
             detail="This number is on the do-not-call list. Please use chat instead.",
         )
 
-    # Guard: rate limits & monthly cap (count non-failed calls per number so config errors don't lock out)
+    # Guard: hotel-wide rate limit & monthly cap
     p_hash = _hash_value(clean_phone)
-    one_hour_ago = datetime.now(UTC) - timedelta(hours=1)
-    one_day_ago = datetime.now(UTC) - timedelta(days=1)
-    recent_hr = await db["callback_requests"].count_documents(
-        {
-            "phone_hash": p_hash,
-            "status": {"$in": ["queued", "calling", "in_call", "completed", "no_answer"]},
-            "created_at": {"$gte": one_hour_ago},
-        }
-    )
-    if recent_hr >= 1:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="A callback was already placed to this number recently. Please wait an hour or use chat.",
-        )
-    recent_day = await db["callback_requests"].count_documents(
-        {
-            "phone_hash": p_hash,
-            "status": {"$in": ["queued", "calling", "in_call", "completed", "no_answer"]},
-            "created_at": {"$gte": one_day_ago},
-        }
-    )
-    if recent_day >= 3:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Daily callback limit reached for this number. Please use chat.",
-        )
-    check_rate_limit(f"cb_ip:{db.hotel_id}:{client_ip}", limit=10, window_seconds=3600)
-    check_rate_limit(f"cb_hotel:{db.hotel_id}", limit=30, window_seconds=3600)
+    check_rate_limit(f"cb_hotel:{db.hotel_id}", limit=100, window_seconds=3600)
 
     used_min = await get_monthly_voice_minutes(db)
     if used_min >= int(vs.get("monthly_minutes_cap") or 500):
