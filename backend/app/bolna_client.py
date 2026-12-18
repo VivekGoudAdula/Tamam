@@ -37,7 +37,15 @@ async def _bolna_request(
                     await asyncio.sleep(1.0)
                     continue
                 if resp.status_code >= 400:
-                    raise BolnaClientError(f"Bolna HTTP {resp.status_code}")
+                    detail = ""
+                    try:
+                        err_json = resp.json()
+                        if isinstance(err_json, dict):
+                            detail = str(err_json.get("message") or err_json.get("detail") or err_json.get("error") or "")
+                    except Exception:
+                        detail = resp.text[:200]
+                    detail = detail.strip()[:200]
+                    raise BolnaClientError(f"Bolna HTTP {resp.status_code}" + (f": {detail}" if detail else ""))
                 data = resp.json()
                 return data if isinstance(data, dict) else {"data": data}
             except httpx.HTTPError as exc:

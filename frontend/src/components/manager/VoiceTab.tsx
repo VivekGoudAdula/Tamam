@@ -24,20 +24,46 @@ interface VoiceCallItem {
   started_at: string | null;
 }
 
+interface VoiceCallbackItem {
+  id: string;
+  status: string;
+  phone_masked: string;
+  language: string;
+  topic: string;
+  tasks_created: { id: string; title: string }[];
+  summary: string;
+  error_reason: string | null;
+  created_at: string | null;
+}
+
+interface DoNotCallItem {
+  id: string;
+  phone_masked: string;
+  reason: string;
+  created_at: string | null;
+}
+
 interface VoiceCallsResponse {
   minutes_used: number;
   monthly_minutes_cap: number;
   calls: VoiceCallItem[];
+  callbacks?: VoiceCallbackItem[];
+  do_not_call?: DoNotCallItem[];
 }
 
 interface VoiceSettings {
+  bolna_agent_id_en: string;
+  bolna_agent_id_hi: string;
   dialed_number: string;
   enabled_languages: string[];
+  allowed_countries: string[];
   transfer_number: string;
   after_hours_message: string;
   disclosure_text: string;
   recording_note: string;
   monthly_minutes_cap: number;
+  min_wallet_balance: number;
+  max_call_seconds: number;
   business_hours_start: string;
   business_hours_end: string;
 }
@@ -58,21 +84,27 @@ interface VoiceOutboxItem {
  * Manager Voice & Calls tab: phone call logs & transcripts, monthly minutes cap, settings, and link outbox.
  */
 export function VoiceTab() {
-  const [subTab, setSubTab] = useState<"calls" | "outbox" | "settings">("calls");
+  const [subTab, setSubTab] = useState<"calls" | "callbacks" | "dnc" | "outbox" | "settings">("calls");
   const [callsData, setCallsData] = useState<VoiceCallsResponse | null>(null);
   const [outbox, setOutbox] = useState<VoiceOutboxItem[]>([]);
   const [settings, setSettings] = useState<VoiceSettings>({
+    bolna_agent_id_en: "",
+    bolna_agent_id_hi: "",
     dialed_number: "",
-    enabled_languages: ["en"],
+    enabled_languages: ["en", "hi"],
+    allowed_countries: ["AE", "IN", "US", "GB"],
     transfer_number: "",
     after_hours_message: "",
-    disclosure_text: "This is Tamam, the AI assistant of {hotel}. This call may be transcribed.",
+    disclosure_text: "An AI assistant will call this number. The call may be transcribed. You can say stop at any time.",
     recording_note: "Audio is handled by the telephony provider; Tamam stores only redacted transcripts.",
     monthly_minutes_cap: 500,
-    business_hours_start: "00:00",
-    business_hours_end: "23:59",
+    min_wallet_balance: 1.0,
+    max_call_seconds: 240,
+    business_hours_start: "08:00",
+    business_hours_end: "21:00",
   });
-  const [langsText, setLangsText] = useState("en");
+  const [langsText, setLangsText] = useState("en, hi");
+  const [countriesText, setCountriesText] = useState("AE, IN, US, GB");
   const [expandedCall, setExpandedCall] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -91,7 +123,8 @@ export function VoiceTab() {
       setCallsData(c);
       setOutbox(o);
       setSettings(s);
-      setLangsText((s.enabled_languages || ["en"]).join(", "));
+      setLangsText((s.enabled_languages || ["en", "hi"]).join(", "));
+      setCountriesText((s.allowed_countries || ["AE", "IN", "US", "GB"]).join(", "));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load voice data");
     } finally {
@@ -111,15 +144,21 @@ export function VoiceTab() {
         .split(",")
         .map((x) => x.trim().toLowerCase())
         .filter(Boolean);
+      const countries = countriesText
+        .split(",")
+        .map((x) => x.trim().toUpperCase())
+        .filter(Boolean);
       const updated = await apiRequest<VoiceSettings>("/manager/voice/settings", {
         method: "PUT",
         body: JSON.stringify({
           ...settings,
           enabled_languages: langs.length ? langs : ["en"],
+          allowed_countries: countries.length ? countries : ["AE", "IN", "US", "GB"],
         }),
       });
       setSettings(updated);
       setLangsText(updated.enabled_languages.join(", "));
+      setCountriesText((updated.allowed_countries || []).join(", "));
       setToast("Voice settings saved.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to save settings");
@@ -162,14 +201,22 @@ export function VoiceTab() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(["calls", "outbox", "settings"] as const).map((t) => (
+          {(["calls", "callbacks", "dnc", "outbox", "settings"] as const).map((t) => (
             <Button
               key={t}
               size="sm"
               variant={subTab === t ? "primary" : "secondary"}
               onClick={() => setSubTab(t)}
             >
-              {t === "calls" ? "Calls" : t === "outbox" ? `Outbox (${outbox.filter((x) => x.status === "queued_for_desk").length})` : "Voice settings"}
+              {t === "calls"
+                ? "Calls"
+                : t === "callbacks"
+                  ? `Callbacks (${callsData?.callbacks?.length ?? 0})`
+                  : t === "dnc"
+                    ? `Do-Not-Call (${callsData?.do_not_call?.length ?? 0})`
+                    : t === "outbox"
+                      ? `Outbox (${outbox.filter((x) => x.status === "queued_for_desk").length})`
+                      : "Voice settings"}
             </Button>
           ))}
           <Button size="sm" variant="secondary" onClick={() => void loadAll()} disabled={loading}>
@@ -296,6 +343,64 @@ export function VoiceTab() {
         </div>
       )}
 
+      {subTab === "callbacks" && (
+        <div className="space-y-3">
+          {!callsData?.callbacks?.length ? (
+            <Card>
+              <EmptyState
+                title="No callback requests yet"
+                description="Guest-initiated phone callback requests will appear here with live status."
+              />
+            </Card>
+          ) : (
+            callsData.callbacks.map((cb) => (
+              <Card key={cb.id} className="space-y-1.5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-navy-950">{cb.phone_masked}</span>
+                    <Badge tone={cb.status === "completed" ? "success" : cb.status === "failed" ? "danger" : "gold"}>
+                      {cb.status}
+                    </Badge>
+                    <Badge tone="neutral">{cb.language.toUpperCase()}</Badge>
+                    <span className="text-xs text-muted">Topic: {cb.topic}</span>
+                  </div>
+                  <span className="text-xs text-muted">
+                    {cb.created_at ? new Date(cb.created_at).toLocaleString() : ""}
+                  </span>
+                </div>
+                {cb.summary && <p className="text-xs text-ink">{cb.summary}</p>}
+                {cb.error_reason && <p className="text-xs text-danger">{cb.error_reason}</p>}
+              </Card>
+            ))
+          )}
+        </div>
+      )}
+
+      {subTab === "dnc" && (
+        <div className="space-y-3">
+          {!callsData?.do_not_call?.length ? (
+            <Card>
+              <EmptyState
+                title="Do-not-call list is empty"
+                description="Numbers where callers say stop appear here and are blocked from future callbacks."
+              />
+            </Card>
+          ) : (
+            callsData.do_not_call.map((d) => (
+              <Card key={d.id} className="flex items-center justify-between gap-3 p-4">
+                <div>
+                  <div className="font-mono text-xs font-semibold text-navy-950">{d.phone_masked}</div>
+                  <div className="text-xs text-muted">{d.reason}</div>
+                </div>
+                <span className="text-xs text-muted">
+                  {d.created_at ? new Date(d.created_at).toLocaleString() : ""}
+                </span>
+              </Card>
+            ))
+          )}
+        </div>
+      )}
+
       {subTab === "outbox" && (
         <div className="space-y-3">
           {outbox.length === 0 ? (
@@ -337,10 +442,28 @@ export function VoiceTab() {
           <Card className="space-y-4 p-5">
             <div className="grid gap-4 sm:grid-cols-2">
               <Input
-                label="Hotel dialed phone number"
+                label="English Voice Agent ID"
+                value={settings.bolna_agent_id_en}
+                onChange={(e) => setSettings((p) => ({ ...p, bolna_agent_id_en: e.target.value }))}
+                placeholder="English agent UUID"
+              />
+              <Input
+                label="Hindi Voice Agent ID"
+                value={settings.bolna_agent_id_hi}
+                onChange={(e) => setSettings((p) => ({ ...p, bolna_agent_id_hi: e.target.value }))}
+                placeholder="Hindi agent UUID"
+              />
+              <Input
+                label="Outbound caller ID number"
                 value={settings.dialed_number}
                 onChange={(e) => setSettings((p) => ({ ...p, dialed_number: e.target.value }))}
                 placeholder="+97145550100"
+              />
+              <Input
+                label="Allowed destination countries (ISO codes)"
+                value={countriesText}
+                onChange={(e) => setCountriesText(e.target.value)}
+                placeholder="AE, IN, US, GB"
               />
             <Input
               label="Front-desk transfer number"

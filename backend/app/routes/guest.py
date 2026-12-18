@@ -4,13 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.agent import run_guest_agent
 from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_user_tenant_db, require_role
 from app.safety import redact_pii
 from app.schemas import (
     GuestChatRequest,
+    GuestCallbackCreateRequest,
     GuestEarlyDepartureRequest,
     GuestLanguageUpdate,
     GuestRequestCreate,
@@ -650,4 +651,70 @@ async def guest_confirm_early_departure(
         date_str=payload.date,
         time_str=payload.time,
         request_refund=payload.request_refund,
+    )
+
+
+@router.post("/callbacks", status_code=status.HTTP_201_CREATED)
+async def create_guest_callback_route(
+    payload: GuestCallbackCreateRequest,
+    request: Request,
+    current_user: GuestUser,
+) -> dict[str, Any]:
+    """Request an agent-initiated callback call from the stay app."""
+    from app.callback_service import create_and_place_callback
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+
+    db = get_user_tenant_db(current_user)
+    reservation = await _get_active_reservation(db, current_user)
+    if reservation is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+    hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+
+    phone_to_use = (payload.phone or "").strip()
+    if payload.use_booking_phone or not phone_to_use:
+        phone_to_use = str(reservation.get("guest_phone") or "").strip()
+        if not phone_to_use and reservation.get("booking_code"):
+            b_doc = await db["bookings"].find_one({"code": reservation["booking_code"]})
+            phone_to_use = str((b_doc or {}).get("guest_phone") or "").strip()
+    if not phone_to_use:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No phone number found on your booking. Please enter your phone number.",
+        )
+
+    first_name = current_user.name.strip().split()[0] if current_user.name.strip() else "Guest"
+    xff = request.headers.get("x-forwarded-for") or ""
+    ip = xff.split(",")[0].strip() if xff.strip() else (request.client.host if request.client else "127.0.0.1")
+
+    return await create_and_place_callback(
+        db,
+        hotel_doc,
+        phone=phone_to_use,
+        language=payload.language,
+        topic=payload.topic,
+        first_name=first_name,
+        consent=payload.consent,
+        client_ip=ip,
+        guest_id=current_user.id,
+        reservation_id=str(reservation["_id"]),
+        honeypot=payload.website,
+    )
+
+
+@router.get("/callbacks/{callback_id}")
+async def read_guest_callback_status(callback_id: str, current_user: GuestUser) -> dict[str, Any]:
+    """Poll stay callback status and live cards."""
+    from app.callback_service import get_callback_status
+
+    return await get_callback_status(get_user_tenant_db(current_user), callback_id)
+
+
+@router.post("/callbacks/{callback_id}/cancel")
+async def cancel_guest_callback_route(callback_id: str, current_user: GuestUser) -> dict[str, Any]:
+    """Cancel a queued/calling stay callback request."""
+    from app.callback_service import cancel_callback_request
+
+    return await cancel_callback_request(
+        get_user_tenant_db(current_user), callback_id, actor_id=current_user.id
     )

@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Badge, Button, Card, EmptyState, Modal, Skeleton, Toast } from "../components/ui";
+import { CallbackPhoneWidget } from "../components/CallbackPhoneWidget";
 import { useAuth } from "../context/AuthContext";
 import { API_URL, ApiError, apiRequest } from "../lib/api";
 import type { TaskItem } from "../types/tasks";
@@ -277,6 +278,7 @@ export function GuestPage() {
   const [reservingCardId, setReservingCardId] = useState<string | null>(null);
   const [reservedCardIds, setReservedCardIds] = useState<Record<string, string>>({});
   const [checkingOut, setCheckingOut] = useState(false);
+  const [phonePanelOpen, setPhonePanelOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [emergencySheetOpen, setEmergencySheetOpen] = useState(false);
   const [darkTheme, setDarkTheme] = useState(false);
@@ -890,22 +892,41 @@ export function GuestPage() {
                       <p className="mt-1 text-xs opacity-85">{phaseWelcomeLine}</p>
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-gold-500/20 pt-2 text-[11px] opacity-80">
                         <span>AI assistant · hotel team on call</span>
-                        {stayInfo?.hotel_phone ? (
-                          <a href={`tel:${stayInfo.hotel_phone}`} className="font-semibold text-gold-700 underline">
-                            Talk to front desk
-                          </a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab("stay")}
-                            className="font-semibold text-gold-700 underline"
-                          >
-                            Talk to front desk
-                          </button>
-                        )}
+                        <div className="flex items-center gap-3">
+                          {user?.modules?.voice && (
+                            <button
+                              type="button"
+                              onClick={() => setPhonePanelOpen((v) => !v)}
+                              className="inline-flex items-center gap-1 font-semibold text-gold-700 underline"
+                            >
+                              <Phone className="h-3 w-3" /> Talk to Tamam by phone
+                            </button>
+                          )}
+                          {stayInfo?.hotel_phone ? (
+                            <a href={`tel:${stayInfo.hotel_phone}`} className="font-semibold text-gold-700 underline">
+                              Talk to front desk
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("stay")}
+                              className="font-semibold text-gold-700 underline"
+                            >
+                              Talk to front desk
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
+
+                  {phonePanelOpen && (
+                    <CallbackPhoneWidget
+                      mode="guest"
+                      onClose={() => setPhonePanelOpen(false)}
+                      onCardsReceived={() => void loadChat()}
+                    />
+                  )}
 
                   {messages.map((msg, idx) => {
                     const isUser = msg.role === "user";

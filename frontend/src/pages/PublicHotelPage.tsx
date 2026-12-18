@@ -68,6 +68,7 @@ interface PublicHotelData {
     tables: boolean;
     feedback: boolean;
     leads_concierge: boolean;
+    voice?: boolean;
   };
 }
 
@@ -1085,6 +1086,7 @@ export function PublicHotelPage() {
         slug={hotel.slug}
         hotelName={hotel.name}
         languages={hotel.languages}
+        voiceEnabled={Boolean(hotel.modules?.voice)}
         onOpenLeadForm={() => {
           setLeadInitialMsg("");
           setLeadOpen(true);

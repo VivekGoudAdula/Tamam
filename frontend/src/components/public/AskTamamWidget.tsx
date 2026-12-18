@@ -1,7 +1,8 @@
-import { CheckCircle2, Clock, CreditCard, Mail, MessageSquare, Send, Sparkles, X } from "lucide-react";
+import { CheckCircle2, Clock, CreditCard, Mail, MessageSquare, Phone, Send, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { API_URL } from "../../lib/api";
+import { CallbackPhoneWidget } from "../CallbackPhoneWidget";
 
 interface ProposalCard {
   type?: "room_proposal" | "table_proposal";
@@ -135,10 +136,12 @@ export function AskTamamWidget({
   slug,
   hotelName,
   languages,
+  voiceEnabled = false,
   onOpenLeadForm,
-}: AskTamamWidgetProps) {
+}: AskTamamWidgetProps & { voiceEnabled?: boolean }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [phonePanelOpen, setPhonePanelOpen] = useState(false);
   const [language, setLanguage] = useState<ConciergeLang>(() => detectBrowserLanguage(languages));
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState("");
@@ -862,15 +865,47 @@ export function AskTamamWidget({
           </div>
 
           <div className="border-t border-gold-500/20 bg-navy-950 p-3">
-            <div className="mb-2 flex items-center justify-between">
+            {phonePanelOpen && (
+              <div className="mb-3">
+                <CallbackPhoneWidget
+                  mode="public"
+                  slug={slug}
+                  sessionId={getOrCreateSessionId(slug)}
+                  onClose={() => setPhonePanelOpen(false)}
+                  onCardsReceived={(cards) => {
+                    const typed = cards as unknown as ProposalCard[];
+                    setTurns((prev) => [
+                      ...prev,
+                      {
+                        role: "assistant",
+                        content: "From your phone call — tap a card below to continue:",
+                        cards: typed,
+                      },
+                    ]);
+                  }}
+                />
+              </div>
+            )}
+            <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-[10px] text-slate-400">Read-only AI · Max 500 chars</span>
-              <button
-                type="button"
-                onClick={onOpenLeadForm}
-                className="text-[11px] font-medium text-gold-300 hover:underline"
-              >
-                Contact the team
-              </button>
+              <div className="flex items-center gap-3">
+                {voiceEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setPhonePanelOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-gold-300 hover:underline"
+                  >
+                    <Phone className="h-3 w-3" /> Talk to Tamam by phone
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenLeadForm}
+                  className="text-[11px] font-medium text-gold-300 hover:underline"
+                >
+                  Contact the team
+                </button>
+              </div>
             </div>
             <form onSubmit={handleSubmit} className="flex items-center gap-2">
               <input

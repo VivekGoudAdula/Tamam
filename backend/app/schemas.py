@@ -707,18 +707,21 @@ class VoiceEventRequest(BaseModel):
 
 
 class VoiceSettingsUpdateRequest(BaseModel):
-    """Manager configuration for the phone channel."""
+    """Manager configuration for outbound callback voice channel."""
 
+    bolna_agent_id_en: str = Field(default="", max_length=120)
+    bolna_agent_id_hi: str = Field(default="", max_length=120)
     bolna_agent_id: str = Field(default="", max_length=120)
     dialed_number: str = Field(default="", max_length=40)
-    enabled_languages: list[str] = Field(default_factory=lambda: ["en"], max_length=10)
+    enabled_languages: list[str] = Field(default_factory=lambda: ["en", "hi"], max_length=10)
+    allowed_countries: list[str] = Field(default_factory=lambda: ["AE", "IN", "US", "GB"], max_length=30)
     transfer_number: str = Field(default="", max_length=40)
     after_hours_message: str = Field(
-        default="Our front desk is currently handling urgent calls. We have logged your callback request and will reach out shortly.",
+        default="Our phone assistant calls between 08:00 and 21:00 hotel time. Please message us in chat anytime.",
         max_length=400,
     )
     disclosure_text: str = Field(
-        default="This is Tamam, the AI assistant of {hotel}. This call may be transcribed.",
+        default="An AI assistant will call this number. The call may be transcribed. You can say stop at any time.",
         max_length=300,
     )
     recording_note: str = Field(
@@ -726,5 +729,31 @@ class VoiceSettingsUpdateRequest(BaseModel):
         max_length=300,
     )
     monthly_minutes_cap: int = Field(default=500, ge=10, le=50000)
-    business_hours_start: str = Field(default="00:00", max_length=5)
-    business_hours_end: str = Field(default="23:59", max_length=5)
+    min_wallet_balance: float = Field(default=1.0, ge=0.0, le=1000.0)
+    max_call_seconds: int = Field(default=240, ge=60, le=900)
+    business_hours_start: str = Field(default="08:00", max_length=5)
+    business_hours_end: str = Field(default="21:00", max_length=5)
+
+
+class PublicCallbackCreateRequest(BaseModel):
+    """Public hotel page callback request."""
+
+    session_id: str = Field(min_length=4, max_length=120)
+    phone: str = Field(min_length=7, max_length=24)
+    language: Literal["en", "hi"] = "en"
+    topic: str = Field(default="booking", max_length=120)
+    first_name: str = Field(default="Guest", max_length=80)
+    consent: bool
+    bot_check: str = Field(default="human", max_length=40)
+    website: str = Field(default="", max_length=120)
+
+
+class GuestCallbackCreateRequest(BaseModel):
+    """Stay app callback request (can use masked booking phone)."""
+
+    use_booking_phone: bool = True
+    phone: str | None = Field(default=None, max_length=24)
+    language: Literal["en", "hi"] = "en"
+    topic: str = Field(default="room request", max_length=120)
+    consent: bool
+    website: str = Field(default="", max_length=120)

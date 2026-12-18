@@ -91,6 +91,7 @@ async def voice_turn_by_token(
     ).strip()
     utterance = str(params.get("utterance") or payload.get("utterance") or "").strip()
     language = str(params.get("language") or payload.get("language") or "en").strip()
+    cb_token = str(params.get("callback_token") or payload.get("callback_token") or "").strip() or None
 
     res = await handle_voice_turn(
         raw_db,
@@ -99,6 +100,7 @@ async def voice_turn_by_token(
         dialed_number=voice_settings.get("dialed_number") or "",
         utterance=utterance,
         language=language,
+        callback_token=cb_token,
         hotel_override=(hotel_doc, tdb, voice_settings),
     )
     return VoiceTurnResponse(**res)

@@ -28,6 +28,7 @@ from app.public_service import (
 from app.schemas import (
     FeedbackSubmitRequest,
     PublicBookingCancelRequest,
+    PublicCallbackCreateRequest,
     PublicConciergeRequest,
     PublicHoldCreateRequest,
     PublicLeadCreateRequest,
@@ -407,3 +408,50 @@ async def submit_public_feedback_route(
     check_rate_limit(f"feedback:ip:{ip}", limit=20, window_seconds=3600)
     raw_db = db_manager.get_database()
     return await submit_public_feedback(raw_db, token, payload.model_dump())
+
+
+@router.post("/hotels/{slug}/callbacks", status_code=status.HTTP_201_CREATED)
+async def create_public_callback_route(
+    slug: str,
+    payload: PublicCallbackCreateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Request an agent-initiated callback call from the public hotel page."""
+    from app.callback_service import create_and_place_callback
+
+    raw_db = db_manager.get_database()
+    hotel_doc, tdb, _pub_settings = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await create_and_place_callback(
+        tdb,
+        hotel_doc,
+        phone=payload.phone,
+        language=payload.language,
+        topic=payload.topic,
+        first_name=payload.first_name,
+        consent=payload.consent,
+        client_ip=_client_ip(request),
+        session_id=payload.session_id,
+        honeypot=payload.website,
+    )
+
+
+@router.get("/hotels/{slug}/callbacks/{callback_id}")
+async def read_public_callback_status(slug: str, callback_id: str) -> dict[str, Any]:
+    """Poll public callback status and live cards."""
+    from app.callback_service import get_callback_status
+
+    raw_db = db_manager.get_database()
+    _hotel_doc, tdb, _pub_settings = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await get_callback_status(tdb, callback_id)
+
+
+@router.post("/hotels/{slug}/callbacks/{callback_id}/cancel")
+async def cancel_public_callback_route(slug: str, callback_id: str) -> dict[str, Any]:
+    """Cancel a queued/calling public callback request."""
+    from app.callback_service import cancel_callback_request
+
+    raw_db = db_manager.get_database()
+    _hotel_doc, tdb, _pub_settings = await resolve_published_hotel_by_slug(raw_db, slug)
+    return await cancel_callback_request(
+        tdb, callback_id, actor_id="visitor"
+    )

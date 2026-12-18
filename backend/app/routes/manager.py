@@ -1467,10 +1467,24 @@ async def list_manager_voice_calls(current_user: ManagerUser) -> dict[str, Any]:
                 "ended_at": d["ended_at"].isoformat() if isinstance(d.get("ended_at"), datetime) else None,
             }
         )
+    from app.callback_service import serialize_callback_request
+
+    cb_docs = await db["callback_requests"].find({}).sort("created_at", -1).to_list(length=200)
+    dnc_docs = await db["do_not_call"].find({}).sort("created_at", -1).to_list(length=200)
     return {
         "minutes_used": used_minutes,
         "monthly_minutes_cap": settings["monthly_minutes_cap"],
         "calls": calls,
+        "callbacks": [serialize_callback_request(c) for c in cb_docs],
+        "do_not_call": [
+            {
+                "id": str(x["_id"]),
+                "phone_masked": x.get("phone_masked", ""),
+                "reason": x.get("reason", ""),
+                "created_at": x["created_at"].isoformat() if isinstance(x.get("created_at"), datetime) else None,
+            }
+            for x in dnc_docs
+        ],
     }
 
 

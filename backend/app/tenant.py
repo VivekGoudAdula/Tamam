@@ -44,6 +44,8 @@ TENANT_COLLECTIONS: frozenset[str] = frozenset(
         "stay_extensions",
         "voice_calls",
         "voice_outbox",
+        "callback_requests",
+        "do_not_call",
     }
 )
 
