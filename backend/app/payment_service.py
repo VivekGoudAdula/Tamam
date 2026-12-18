@@ -309,7 +309,9 @@ async def _mark_refund_pending_with_alert(
     )
 
 
-async def create_booking_payment_link(raw_db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
+async def create_booking_payment_link(
+    raw_db: AsyncDatabase, raw_token: str, *, origin_base: str | None = None
+) -> dict[str, Any]:
     """Create (or return existing) Cashfree Payment Link for an active held booking."""
     from app.booking_service import _resolve_booking_by_token
 
@@ -366,8 +368,17 @@ async def create_booking_payment_link(raw_db: AsyncDatabase, raw_token: str) -> 
     pricing = _compute_charge_amount(booking_doc.get("price_snapshot") or {}, pay_settings)
     link_id = f"tmm_{secrets.token_hex(12)}"
     app_settings = get_settings()
-    base_url = app_settings.app_base_url.rstrip("/")
-    return_url = f"{base_url}/bookings/{raw_token}?payment_return=1"
+    base_url = app_settings.app_base_url.strip().rstrip("/")
+    return_base = base_url
+    if (not return_base or "localhost" in return_base or "127.0.0.1" in return_base) and origin_base:
+        clean_origin = origin_base.strip().rstrip("/")
+        if (
+            clean_origin.startswith(("https://", "http://"))
+            and "localhost" not in clean_origin
+            and "127.0.0.1" not in clean_origin
+        ):
+            return_base = clean_origin
+    return_url = f"{return_base}/bookings/{raw_token}?payment_return=1"
     notify_url = f"{base_url}/webhooks/cashfree"
 
     adapter = _build_adapter(hotel_live_enabled=pay_settings["live_payments_enabled"])

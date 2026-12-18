@@ -1,6 +1,7 @@
-import { AlertTriangle, CheckCircle2, Clock, CreditCard, X, XCircle } from "lucide-react";
+
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, MessageSquare, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { API_URL } from "../lib/api";
 import { formatStayRange } from "../lib/dates";
@@ -66,6 +67,7 @@ interface PublicBookingPayload {
     charge_rule: string;
     demo_exchange_rate: number;
   };
+  stay_token?: string | null;
   charge_preview?: {
     amount: number;
     currency: string;
@@ -88,6 +90,7 @@ function formatCountdown(ms: number): string {
  */
 export function PublicBookingPage() {
   const { token = "" } = useParams<{ token: string }>();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const paymentReturn = searchParams.get("payment_return") === "1";
   const [data, setData] = useState<PublicBookingPayload | null>(null);
@@ -123,6 +126,12 @@ export function PublicBookingPage() {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [data?.booking.status]);
+
+  useEffect(() => {
+    if (paymentReturn && data?.booking.status === "confirmed" && data.stay_token) {
+      navigate(`/s/${encodeURIComponent(data.stay_token)}`, { replace: true });
+    }
+  }, [paymentReturn, data?.booking.status, data?.stay_token, navigate]);
 
   const waitingForPayment =
     Boolean(
@@ -467,9 +476,19 @@ export function PublicBookingPage() {
               ) : (
                 <span className="text-[11px] text-slate-400">Free cancellation still available.</span>
               )}
-              <Button size="sm" variant="secondary" disabled={acting} onClick={() => void handleCancel()}>
-                Cancel booking
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {data.stay_token && (
+                  <Link to={`/s/${encodeURIComponent(data.stay_token)}`}>
+                    <Button size="sm">
+                      <MessageSquare className="mr-1.5 h-3.5 w-3.5" />
+                      Open guest chat
+                    </Button>
+                  </Link>
+                )}
+                <Button size="sm" variant="secondary" disabled={acting} onClick={() => void handleCancel()}>
+                  Cancel booking
+                </Button>
+              </div>
             </div>
           )}
         </Card>

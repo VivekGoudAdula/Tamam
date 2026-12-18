@@ -188,7 +188,16 @@ async def start_booking_payment(token: str, request: Request) -> dict[str, Any]:
     check_rate_limit(f"pay:ip:{ip}", limit=15, window_seconds=60)
     check_rate_limit(f"pay:tok:{token}", limit=10, window_seconds=60)
     raw_db = db_manager.get_database()
-    return await create_booking_payment_link(raw_db, token)
+    origin = request.headers.get("origin")
+    if not origin:
+        ref = request.headers.get("referer") or ""
+        if ref.startswith(("https://", "http://")):
+            from urllib.parse import urlparse
+
+            parsed = urlparse(ref)
+            if parsed.scheme and parsed.netloc:
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+    return await create_booking_payment_link(raw_db, token, origin_base=origin)
 
 
 @router.get("/bookings/{token}/payment-status")

@@ -742,8 +742,21 @@ async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> 
     doc, tdb, hotel = await _resolve_booking_by_token(raw_db, raw_token)
     profile = await get_hotel_profile(tdb, hotel["id"])
     pay_ctx = await get_booking_payment_context(tdb, doc)
+    stay_token: str | None = None
+    if doc.get("status") == "confirmed" and doc.get("reservation_id"):
+        try:
+            res_doc = await tdb["reservations"].find_one(
+                {"_id": ObjectId(str(doc["reservation_id"]))}
+            )
+        except InvalidId:
+            res_doc = None
+        if res_doc is not None:
+            res_id = str(res_doc["_id"])
+            nonce = str(res_doc.get("stay_nonce") or res_id)
+            stay_token = create_stay_qr_token(res_id, nonce)
     return {
         "booking": _serialize_booking(doc),
+        "stay_token": stay_token,
         "hotel": {
             "name": profile.get("name", hotel["name"]),
             "slug": hotel["slug"],
