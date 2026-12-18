@@ -1,5 +1,5 @@
 import { Phone, PhoneOff, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Input } from "./ui";
 import { apiRequest, ApiError } from "../lib/api";
 
@@ -57,6 +57,7 @@ export function CallbackPhoneWidget({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeCb, setActiveCb] = useState<CallbackState | null>(null);
+  const seenCardCountRef = useRef(0);
 
   const createPath =
     mode === "public" ? `/public/hotels/${slug}/callbacks` : "/guest/callbacks";
@@ -71,8 +72,11 @@ export function CallbackPhoneWidget({
       try {
         const next = await apiRequest<CallbackState>(statusPath(activeCb.id));
         setActiveCb(next);
-        if (next.cards?.length && onCardsReceived) {
-          onCardsReceived(next.cards);
+        const cards = next.cards || [];
+        if (cards.length > seenCardCountRef.current && onCardsReceived) {
+          const freshCards = cards.slice(seenCardCountRef.current);
+          seenCardCountRef.current = cards.length;
+          onCardsReceived(freshCards);
         }
       } catch {
         // Ignore transient poll errors.

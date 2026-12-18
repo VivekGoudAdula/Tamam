@@ -57,7 +57,7 @@ def _hash_phone(norm_digits: str) -> str:
 
 
 def _format_spoken_dates(text: str) -> str:
-    """Convert ISO YYYY-MM-DD dates in text to spoken 'Friday 18 December'."""
+    """Convert ISO dates and short weekday/month abbreviations into natural spoken dates."""
 
     def _repl(match: re.Match[str]) -> str:
         try:
@@ -66,7 +66,30 @@ def _format_spoken_dates(text: str) -> str:
         except ValueError:
             return match.group(0)
 
-    return re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", _repl, text)
+    out = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", _repl, text)
+    replacements = {
+        "Mon ": "Monday ",
+        "Tue ": "Tuesday ",
+        "Wed ": "Wednesday ",
+        "Thu ": "Thursday ",
+        "Fri ": "Friday ",
+        "Sat ": "Saturday ",
+        "Sun ": "Sunday ",
+        " Jan": " January",
+        " Feb": " February",
+        " Mar": " March",
+        " Apr": " April",
+        " Jun": " June",
+        " Jul": " July",
+        " Aug": " August",
+        " Sep": " September",
+        " Oct": " October",
+        " Nov": " November",
+        " Dec": " December",
+    }
+    for k, v in replacements.items():
+        out = out.replace(k, v)
+    return out
 
 
 def _to_spoken_style(text: str, *, max_sentences: int = 2) -> str:
@@ -911,7 +934,7 @@ async def handle_voice_turn(
                 "cards": [],
             }
         raw_reply = str(conc_res.get("reply") or "")
-        for ck in ("booking_cards", "table_cards"):
+        for ck in ("cards", "booking_cards", "table_cards"):
             emitted_cards.extend(conc_res.get(ck) or [])
         if emitted_cards:
             link_note = " I've put that on your screen."
