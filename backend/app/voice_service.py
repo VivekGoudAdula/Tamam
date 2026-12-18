@@ -68,36 +68,55 @@ def _format_spoken_dates(text: str) -> str:
 
     out = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", _repl, text)
     replacements = {
-        "Mon ": "Monday ",
-        "Tue ": "Tuesday ",
-        "Wed ": "Wednesday ",
-        "Thu ": "Thursday ",
-        "Fri ": "Friday ",
-        "Sat ": "Saturday ",
-        "Sun ": "Sunday ",
-        " Jan": " January",
-        " Feb": " February",
-        " Mar": " March",
-        " Apr": " April",
-        " Jun": " June",
-        " Jul": " July",
-        " Aug": " August",
-        " Sep": " September",
-        " Oct": " October",
-        " Nov": " November",
-        " Dec": " December",
+        "Mon": "Monday",
+        "Tue": "Tuesday",
+        "Wed": "Wednesday",
+        "Thu": "Thursday",
+        "Fri": "Friday",
+        "Sat": "Saturday",
+        "Sun": "Sunday",
+        "Jan": "January",
+        "Feb": "February",
+        "Mar": "March",
+        "Apr": "April",
+        "Jun": "June",
+        "Jul": "July",
+        "Aug": "August",
+        "Sep": "September",
+        "Oct": "October",
+        "Nov": "November",
+        "Dec": "December",
     }
     for k, v in replacements.items():
-        out = out.replace(k, v)
+        out = re.sub(rf"\b{k}\b", v, out)
+    return out
+
+
+def _format_spoken_prices(text: str) -> str:
+    """Convert currency symbols, codes, and /night into natural spoken words for TTS."""
+    out = re.sub(r"₹\s*([\d,]+(?:\.\d+)?)", r"\1 rupees", text)
+    out = re.sub(r"\bINR\s*([\d,]+(?:\.\d+)?)", r"\1 rupees", out)
+    out = re.sub(r"\bAED\s*([\d,]+(?:\.\d+)?)", r"\1 dirhams", out)
+    out = re.sub(r"\bUSD\s*([\d,]+(?:\.\d+)?)", r"\1 dollars", out)
+    out = re.sub(r"\$\s*([\d,]+(?:\.\d+)?)", r"\1 dollars", out)
+    out = re.sub(r"\s*/\s*nights?\b", " per night", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s*[–—]\s*", ", ", out)
+    out = re.sub(r"\s*\(([^)]+)\)", r", \1", out)
     return out
 
 
 def _to_spoken_style(text: str, *, max_sentences: int = 2) -> str:
-    """Strip markdown, lists, and URLs, format dates, and cap to 2 short sentences."""
+    """Strip markdown, lists, and URLs, format dates and prices, and cap to 2 short sentences."""
     cleaned = re.sub(r"https?://\S+", "", text)
     cleaned = re.sub(r"/[a-zA-Z0-9_/?=&%-]{6,}", "", cleaned)
-    cleaned = re.sub(r"[*_`#>-]+", " ", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*•]\s+", ", ", cleaned)
+    cleaned = re.sub(r"\n+", ", ", cleaned)
+    cleaned = re.sub(r"[*_`#>]+", " ", cleaned)
     cleaned = _format_spoken_dates(cleaned)
+    cleaned = _format_spoken_prices(cleaned)
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"([.!?:])\s*,", r"\1", cleaned)
+    cleaned = re.sub(r"^[\s,]+", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         return "How else can I help you today?"

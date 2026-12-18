@@ -952,8 +952,9 @@ async def run_public_concierge(
     if voice_mode and messages and messages[0].get("role") == "system":
         messages[0]["content"] = (
             f"{messages[0]['content']}\n\n"
-            "PHONE VOICE RULES: Reply in at most 2 short spoken sentences. No markdown or bullet lists. "
-            "When quoting a room, NEVER say 'N rooms X price' together; say '<Room Type> is <rate> per night for up to <capacity> guests, <total> total with taxes.' "
+            "PHONE VOICE RULES: Reply in at most 2 short spoken sentences. No markdown, bullet lists, parentheses, or currency symbols like ₹ or /night. "
+            "Speak prices in words like '14,600 rupees per night, or 14,665 rupees total with taxes'. "
+            "When listing multiple rooms, name the room types and their starting or per-night rates concisely without listing room counts. "
             "Speak dates naturally as 'tonight', 'tomorrow', or 'Friday 18 December'."
         )
     messages.append({"role": "user", "content": f"<visitor_message>\n{redact_pii(clean_msg)}\n</visitor_message>"})
