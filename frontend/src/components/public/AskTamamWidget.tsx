@@ -201,9 +201,47 @@ export function AskTamamWidget({
           `${API_URL}/public/hotels/${encodeURIComponent(slug)}/concierge/session/${encodeURIComponent(sessionId)}/booking`,
         );
         if (!res.ok || !active) return;
-        const body = (await res.json()) as { found?: boolean; booking?: SessionBookingState | null };
-        if (body.found && body.booking) {
+        const body = (await res.json()) as {
+          found?: boolean;
+          booking?: SessionBookingState | null;
+          voice_cards?: ProposalCard[];
+          callback_id?: string | null;
+        };
+        if (body.found && body.booking && body.booking.status !== "cancelled") {
           setSessionBooking(body.booking);
+        } else {
+          setSessionBooking(null);
+          setBookingToken(null);
+          window.sessionStorage.removeItem(`tamam_concierge_tok_${slug}`);
+        }
+        if (Array.isArray(body.voice_cards) && body.voice_cards.length > 0) {
+          setTurns((prev) => {
+            const existingKeys = new Set(
+              prev.flatMap((t) =>
+                (t.cards || []).map(
+                  (c) =>
+                    c.card_id ||
+                    `${c.type}-${c.room_type}-${c.check_in}-${c.check_out}-${c.restaurant_id}-${c.date}-${c.time}`,
+                ),
+              ),
+            );
+            const fresh = body.voice_cards!.filter(
+              (c) =>
+                !existingKeys.has(
+                  c.card_id ||
+                    `${c.type}-${c.room_type}-${c.check_in}-${c.check_out}-${c.restaurant_id}-${c.date}-${c.time}`,
+                ),
+            );
+            if (!fresh.length) return prev;
+            return [
+              ...prev,
+              {
+                role: "assistant",
+                content: "From your phone call — tap a card below to continue:",
+                cards: fresh,
+              },
+            ];
+          });
         }
       } catch {
         // Ignore transient poll errors
@@ -776,7 +814,7 @@ export function AskTamamWidget({
             )}
 
             {/* Live Session Hold / Payment Status Card */}
-            {sessionBooking && (
+            {sessionBooking && sessionBooking.status !== "cancelled" && (
               <div className="space-y-2 rounded-xl border border-gold-500/45 bg-navy-950 p-3 text-xs">
                 {sessionBooking.status === "confirmed" ? (
                   <div className="flex items-start gap-2 text-emerald-300">

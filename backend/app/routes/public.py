@@ -237,11 +237,23 @@ async def poll_concierge_session_booking(
     _require_module(hotel, "booking")
     await expire_stale_holds(tdb)
     doc = await tdb["bookings"].find_one(
-        {"concierge_session_id": session_id.strip()},
+        {"concierge_session_id": session_id.strip(), "status": {"$ne": "cancelled"}},
         sort=[("created_at", -1)],
     )
+    cb_doc = await tdb["callback_requests"].find_one(
+        {"session_id": session_id.strip(), "status": {"$in": ["queued", "calling", "in_call", "completed"]}},
+        sort=[("created_at", -1)],
+    )
+    voice_cards = list((cb_doc or {}).get("cards") or [])
+    callback_id = str(cb_doc["_id"]) if cb_doc else None
     if doc is None:
-        return {"found": False, "booking": None, "payment": None}
+        return {
+            "found": False,
+            "booking": None,
+            "payment": None,
+            "voice_cards": voice_cards,
+            "callback_id": callback_id,
+        }
     payment_doc = await tdb["payments"].find_one(
         {"booking_id": str(doc["_id"])}, sort=[("created_at", -1)]
     )
@@ -250,12 +262,22 @@ async def poll_concierge_session_booking(
 
         payment_doc = await sync_payment_from_provider(tdb, doc, payment_doc)
         doc = await tdb["bookings"].find_one({"_id": doc["_id"]}) or doc
+    if doc.get("status") == "cancelled":
+        return {
+            "found": False,
+            "booking": None,
+            "payment": None,
+            "voice_cards": voice_cards,
+            "callback_id": callback_id,
+        }
     from app.payment_service import serialize_payment
 
     return {
         "found": True,
         "booking": _serialize_booking(doc, mask_contact=True),
         "payment": serialize_payment(payment_doc, mask_provider_ref=True) if payment_doc else None,
+        "voice_cards": voice_cards,
+        "callback_id": callback_id,
     }
 
 
