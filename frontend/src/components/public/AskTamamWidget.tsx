@@ -874,14 +874,30 @@ export function AskTamamWidget({
                   onClose={() => setPhonePanelOpen(false)}
                   onCardsReceived={(cards) => {
                     const typed = cards as unknown as ProposalCard[];
-                    setTurns((prev) => [
-                      ...prev,
-                      {
-                        role: "assistant",
-                        content: "From your phone call — tap a card below to continue:",
-                        cards: typed,
-                      },
-                    ]);
+                    setTurns((prev) => {
+                      const existingKeys = new Set(
+                        prev.flatMap((t) =>
+                          (t.cards || []).map(
+                            (c) => c.card_id || `${c.type}-${c.room_type}-${c.check_in}-${c.check_out}-${c.restaurant_id}-${c.date}-${c.time}`,
+                          ),
+                        ),
+                      );
+                      const fresh = typed.filter(
+                        (c) =>
+                          !existingKeys.has(
+                            c.card_id || `${c.type}-${c.room_type}-${c.check_in}-${c.check_out}-${c.restaurant_id}-${c.date}-${c.time}`,
+                          ),
+                      );
+                      if (!fresh.length) return prev;
+                      return [
+                        ...prev,
+                        {
+                          role: "assistant",
+                          content: "From your phone call — tap a card below to continue:",
+                          cards: fresh,
+                        },
+                      ];
+                    });
                   }}
                 />
               </div>

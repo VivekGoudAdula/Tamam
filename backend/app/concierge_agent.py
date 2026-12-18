@@ -949,6 +949,13 @@ async def run_public_concierge(
         if role == "user":
             content = f"<visitor_message>\n{content}\n</visitor_message>"
         messages.append({"role": role, "content": content})
+    if voice_mode and messages and messages[0].get("role") == "system":
+        messages[0]["content"] = (
+            f"{messages[0]['content']}\n\n"
+            "PHONE VOICE RULES: Reply in at most 2 short spoken sentences. No markdown or bullet lists. "
+            "When quoting a room, NEVER say 'N rooms X price' together; say '<Room Type> is <rate> per night for up to <capacity> guests, <total> total with taxes.' "
+            "Speak dates naturally as 'tonight', 'tomorrow', or 'Friday 18 December'."
+        )
     messages.append({"role": "user", "content": f"<visitor_message>\n{redact_pii(clean_msg)}\n</visitor_message>"})
 
     # 5. Run read-only LLM tool loop scoped to current_hotel_id
