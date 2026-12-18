@@ -1,6 +1,7 @@
 """V1 Bolna Voice Gateway: tenant resolution, caller verification, spoken agent pipeline, and link outbox."""
 
 from datetime import UTC, date, datetime, timedelta
+import asyncio
 import hashlib
 import hmac
 import re
@@ -832,17 +833,27 @@ async def handle_voice_turn(
         room_num = str((res_doc or {}).get("room_number") or call_doc.get("room_number") or "")
         guest_name = str((res_doc or {}).get("guest_name") or "Guest")
         first_name = guest_name.split()[0] if guest_name.strip() else "Guest"
-        agent_res = await run_guest_agent(
-            db,
-            guest_id=guest_id,
-            guest_name=guest_name,
-            first_name=first_name,
-            room=room_num,
-            tier="normal",
-            reply_language=active_lang,
-            message=f"{spoken_instruction}{text}",
-            history=history,
-        )
+        try:
+            agent_res = await asyncio.wait_for(
+                run_guest_agent(
+                    db,
+                    guest_id=guest_id,
+                    guest_name=guest_name,
+                    first_name=first_name,
+                    room=room_num,
+                    tier="normal",
+                    reply_language=active_lang,
+                    message=text,
+                    history=history,
+                    voice_mode=True,
+                ),
+                timeout=7.5,
+            )
+        except TimeoutError:
+            agent_res = {
+                "reply": "Sorry, that took a little longer than expected. Could you repeat your request?",
+                "tasks_created": [],
+            }
         raw_reply = str(agent_res.get("reply") or "")
         tasks_created = agent_res.get("tasks_created") or []
         for ck in ("table_cards", "checkout_cards", "extension_cards", "early_departure_cards"):
@@ -881,14 +892,24 @@ async def handle_voice_turn(
                 pass
     else:
         pub_sess_id = (cb_doc or {}).get("session_id") or f"voice:{call_id}"
-        conc_res = await run_public_concierge(
-            raw_db,
-            db,
-            hotel_id=db.hotel_id,
-            session_id=str(pub_sess_id),
-            message=f"{spoken_instruction}{text}",
-            language=active_lang,
-        )
+        try:
+            conc_res = await asyncio.wait_for(
+                run_public_concierge(
+                    raw_db,
+                    db,
+                    hotel_id=db.hotel_id,
+                    session_id=str(pub_sess_id),
+                    message=text,
+                    language=active_lang,
+                    voice_mode=True,
+                ),
+                timeout=7.5,
+            )
+        except TimeoutError:
+            conc_res = {
+                "reply": "Sorry, our booking system is taking a moment. Could you say that once more?",
+                "cards": [],
+            }
         raw_reply = str(conc_res.get("reply") or "")
         for ck in ("booking_cards", "table_cards"):
             emitted_cards.extend(conc_res.get(ck) or [])

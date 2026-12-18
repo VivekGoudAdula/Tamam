@@ -1076,10 +1076,11 @@ async def run_guest_agent(
     reply_language: str,
     message: str,
     history: list[dict[str, str]],
+    voice_mode: bool = False,
 ) -> dict[str, Any]:
     """Run Agent v1 for a guest message, log the run, and fall back safely on errors."""
     settings = get_settings()
-    model = settings.model_orchestrator
+    model = settings.model_fast if voice_mode else settings.model_orchestrator
     start = time.perf_counter()
     reply_language_name = LANGUAGE_NAMES.get(reply_language, "English")
     redacted_message = redact_pii(message)

@@ -807,6 +807,7 @@ async def run_public_concierge(
     language: str,
     persist_history: bool = True,
     fixed_today: date | None = None,
+    voice_mode: bool = False,
 ) -> dict[str, Any]:
     """Run the read-only Ask Tamam concierge for a published hotel."""
     from app.llm import eval_llm_call_count
@@ -961,7 +962,7 @@ async def run_public_concierge(
     try:
         for _ in range(MAX_CONCIERGE_TOOL_ROUNDS):
             choice = await chat_completion(
-                model=settings.model_orchestrator,
+                model=settings.model_fast if voice_mode else settings.model_orchestrator,
                 messages=messages,
                 tools=active_tools,
                 temperature=0.1,
