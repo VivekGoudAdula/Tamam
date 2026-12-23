@@ -994,7 +994,7 @@ export function PublicHotelPage() {
       <footer className="border-t border-gold-500/20 bg-navy-950 px-4 py-8 text-xs text-slate-400 sm:px-6">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
           <span>
-            {hotel.name} · Powered by <Link to="/" className="text-gold-300 hover:underline">Tamam</Link> · Demo hotel · synthetic data
+            {hotel.name} · Powered by <Link to="/" className="text-gold-300 hover:underline">Tamam</Link>
           </span>
           <Link to={`/h/${hotel.slug}/login`} className="text-gold-300 hover:underline">
             Guest &amp; Team Sign in

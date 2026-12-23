@@ -494,10 +494,6 @@ export function PublicBookingPage() {
         </Card>
       </div>
 
-      <footer className="mx-auto mt-10 max-w-2xl border-t border-gold-500/20 pt-5 text-center text-xs text-slate-400">
-        Demo hotel · synthetic data
-      </footer>
-
       {paymentModalUrl && (
         <div
           role="dialog"

@@ -49,8 +49,11 @@ _FALLBACK_OFFSETS: dict[str, timezone] = {
 }
 
 
-def _hotel_tz(hotel_doc: dict[str, Any] | None) -> tzinfo:
-    tz_name = str((hotel_doc or {}).get("timezone") or "Asia/Dubai").strip() or "Asia/Dubai"
+def _hotel_tz(hotel_doc: dict[str, Any] | str | None) -> tzinfo:
+    if isinstance(hotel_doc, str):
+        tz_name = hotel_doc.strip() or "Asia/Dubai"
+    else:
+        tz_name = str((hotel_doc or {}).get("timezone") or "Asia/Dubai").strip() or "Asia/Dubai"
     try:
         return ZoneInfo(tz_name)
     except ZoneInfoNotFoundError:
@@ -62,7 +65,7 @@ def _hotel_tz(hotel_doc: dict[str, Any] | None) -> tzinfo:
             return _FALLBACK_OFFSETS["Asia/Dubai"]
 
 
-def _hotel_now(hotel_doc: dict[str, Any] | None) -> datetime:
+def _hotel_now(hotel_doc: dict[str, Any] | str | None) -> datetime:
     return datetime.now(_hotel_tz(hotel_doc))
 
 
