@@ -49,7 +49,6 @@ from app.task_service import (
     parse_object_id,
     record_audit_event,
     serialize_audit,
-    set_room_status_audited,
 )
 
 router = APIRouter(prefix="/manager", tags=["manager"])
@@ -100,7 +99,7 @@ async def get_data_summary(current_user: ManagerUser) -> dict[str, Any]:
 
     meta = await db["sandbox_meta"].find_one({"key": "sandbox"})
     return {
-        "hotel_name": meta.get("hotel_name", HOTEL_NAME) if meta else HOTEL_NAME,
+        "hotel_name": current_user.hotel_name or HOTEL_NAME,
         "last_reset": meta.get("last_reset") if meta else None,
         "counts": counts,
     }
@@ -725,7 +724,7 @@ async def read_analytics(
     from app.table_booking_service import get_covers_today_kpi
 
     db = get_user_tenant_db(current_user)
-    data = await compute_analytics(db, range_key)
+    data = await compute_analytics(db, range_key, current_user.hotel_timezone)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "")
     data["covers_today"] = await get_covers_today_kpi(db, hotel_doc)
     data["feedback_kpis"] = await get_feedback_kpi_summary(db)
@@ -740,7 +739,9 @@ async def read_analytics_drilldown(
 ) -> dict[str, Any]:
     """Return the exact tasks or events behind an analytics metric."""
     db = get_user_tenant_db(current_user)
-    return await get_metric_drilldown(db, metric=metric, range_key=range_key)
+    return await get_metric_drilldown(
+        db, metric=metric, range_key=range_key, zone=current_user.hotel_timezone
+    )
 
 
 @router.get("/agent-runs")
@@ -827,11 +828,18 @@ async def list_stay_access(current_user: ManagerUser) -> list[dict[str, Any]]:
         .limit(200)
     )
     items: list[dict[str, Any]] = []
+    profile = await db["settings"].find_one({"key": "hotel_profile"}) or {}
     async for doc in cursor:
         res_id = str(doc["_id"])
         stay_nonce = str(doc.get("stay_nonce") or res_id)
         stay_token = create_stay_qr_token(res_id, stay_nonce)
-        expires_at = compute_stay_expiry(doc["check_out"])
+        expires_at = compute_stay_expiry(
+            doc["check_out"],
+            current_user.hotel_timezone,
+            (profile.get("check_out_time") or "12:00")
+            if doc.get("source") == "public_booking"
+            else None,
+        )
         items.append(
             {
                 "id": res_id,
@@ -1403,11 +1411,17 @@ async def checkout_reservation(
     if res_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reservation not found")
 
+    from app.checkout_feedback_service import perform_checkout
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+
     prev_status = res_doc.get("status")
-    await db["reservations"].update_one(
-        {"_id": oid},
-        {"$set": {"status": "checked_out", "checked_out_at": datetime.now(UTC)}},
+    hotel = await get_hotel_by_id(db_manager.get_database(), db.hotel_id)
+    result = await perform_checkout(
+        db, hotel or {}, res_doc, source="manager", actor_id=current_user.id, actor_role="manager"
     )
+    if result.get("already_checked_out"):
+        return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
     await record_audit_event(
         db,
         actor_id=current_user.id,
@@ -1418,17 +1432,6 @@ async def checkout_reservation(
         status_after="checked_out",
         note=f"Checked out room {res_doc.get('room_number', '—')}",
     )
-    if res_doc.get("room_number"):
-        await set_room_status_audited(
-            db,
-            room_number=str(res_doc["room_number"]),
-            new_status="dirty",
-            actor_id=current_user.id,
-            actor_role="manager",
-            actor_type="user",
-            reason="Guest checkout",
-            task_id=reservation_id,
-        )
     return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
 
 

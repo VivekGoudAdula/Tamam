@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.config import get_settings
 from app.db import db_manager
-from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_current_user
+from app.dependencies import ACTIVE_STAY_STATUSES, get_current_user, reservation_expiry
 from app.email_service import queue_invite_email
 from app.platform import (
     find_reservation_for_login,
@@ -317,7 +317,9 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request) -> d
     """Email a 1h password reset link; always returns an identical generic response."""
     client_ip = request.client.host if request.client else "unknown"
     email = payload.email.strip().lower()
-    if _is_rate_limited(_ip_attempts, f"fp:{client_ip}") or _is_rate_limited(_code_attempts, f"fp:{email}"):
+    if _check_rate_limit(_ip_attempts, f"fp:{client_ip}") or _check_rate_limit(
+        _code_attempts, f"fp:{email}"
+    ):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many requests. Please try again in a minute.",
@@ -433,7 +435,9 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
             detail=GENERIC_STAY_ERROR,
         )
 
-    stay_expires_at = compute_stay_expiry(res_doc["check_out"])
+    stay_expires_at = await reservation_expiry(
+        tenant_db(db, hotel_id), res_doc, hotel_doc.get("timezone")
+    )
     if datetime.now(UTC) > stay_expires_at:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

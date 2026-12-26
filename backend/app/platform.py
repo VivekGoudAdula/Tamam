@@ -128,6 +128,12 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["payments"].create_index([("hotel_id", 1), ("created_at", -1)])
     await db["email_events"].create_index([("hotel_id", 1), ("booking_id", 1), ("created_at", -1)])
     await db["bookings"].create_index("manage_token_hash")
+    # A competing insert must conflict even when both readers saw the last room free.
+    await db["bookings"].create_index(
+        [("hotel_id", 1), ("room_number", 1), ("hold_dates", 1)],
+        unique=True,
+        partialFilterExpression={"status": "held", "hold_dates": {"$exists": True}},
+    )
     await db["table_bookings"].create_index([("hotel_id", 1), ("code", 1)], unique=True)
     await db["table_bookings"].create_index([("hotel_id", 1), ("restaurant_id", 1), ("date", 1), ("time", 1)])
     await db["table_bookings"].create_index([("hotel_id", 1), ("status", 1), ("request_expires_at", 1)])

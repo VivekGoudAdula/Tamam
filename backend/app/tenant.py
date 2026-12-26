@@ -219,7 +219,12 @@ class TenantGridFS:
             oid = ObjectId(file_id)
         except InvalidId:
             return None
-        grid_out = await self._bucket.open_download_stream(oid)
+        from gridfs.errors import NoFile
+
+        try:
+            grid_out = await self._bucket.open_download_stream(oid)
+        except NoFile:
+            return None
         meta = grid_out.metadata or {}
         if meta.get("hotel_id") != self._hotel_id:
             return None

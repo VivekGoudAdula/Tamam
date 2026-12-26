@@ -10,7 +10,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import HTTPException, status
 from pymongo.asynchronous.database import AsyncDatabase
-from pymongo.errors import OperationFailure
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from app.config import get_settings
 from app.hotel_setup_service import get_hotel_profile
@@ -352,6 +352,14 @@ async def _find_free_rooms_by_type(
     return free_by_type
 
 
+def _hotel_today(profile: dict[str, Any]) -> date:
+    try:
+        zone = ZoneInfo(profile.get("timezone") or "UTC")
+    except ZoneInfoNotFoundError:
+        zone = UTC
+    return datetime.now(zone).date()
+
+
 def _validate_search_dates(
     check_in_str: str,
     check_out_str: str,
@@ -421,7 +429,7 @@ async def search_availability(
         adults,
         children,
         settings,
-        today_override=today_override,
+        today_override=today_override or _hotel_today(profile),
     )
     start_dt = _date_to_utc_dt(ci)
     end_dt = _date_to_utc_dt(co)
@@ -556,6 +564,7 @@ async def create_booking_hold(
         int(payload["adults"]),
         int(payload["children"]),
         settings,
+        today_override=_hotel_today(profile),
     )
     start_dt = _date_to_utc_dt(ci)
     end_dt = _date_to_utc_dt(co)
@@ -664,6 +673,7 @@ async def create_booking_hold(
             "status": "held",
             "room_type": room_type_name,
             "room_number": picked_room,
+            "hold_dates": [start_dt + timedelta(days=i) for i in range(nights)],
             "check_in": start_dt,
             "check_out": end_dt,
             "nights": nights,
@@ -682,7 +692,12 @@ async def create_booking_hold(
             "created_at": now,
             "updated_at": now,
         }
-        res = await tdb["bookings"].insert_one(doc, session=session)
+        try:
+            res = await tdb["bookings"].insert_one(doc, session=session)
+        except DuplicateKeyError as exc:
+            if "hold_dates" not in (exc.details or {}).get("keyPattern", {}):
+                raise
+            raise HTTPException(409, "Room just taken. Please refresh availability.") from exc
         doc["_id"] = res.inserted_id
         return doc
 

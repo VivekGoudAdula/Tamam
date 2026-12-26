@@ -256,7 +256,7 @@ class CashfreePaymentAdapter(PaymentAdapter):
         if abs(time.time() - ts_sec) > self.MAX_WEBHOOK_AGE_SECONDS:
             return False
 
-        signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+        signed_payload = timestamp.encode("utf-8") + raw_body
         digest = hmac.new(
             self._secret_key.encode("utf-8"),
             signed_payload,

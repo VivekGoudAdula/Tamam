@@ -151,10 +151,11 @@ async def read_staff_notification(
     """Mark a staff notification as read."""
     db = get_user_tenant_db(current_user)
     staff_doc = await get_staff_for_user(db, current_user)
-    if staff_doc is None:
-        return {"ok": False}
-    ok = await mark_notification_read(db, str(staff_doc["_id"]), notification_id)
-    return {"ok": ok}
+    if not staff_doc or not await mark_notification_read(
+        db, str(staff_doc["_id"]), notification_id
+    ):
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"ok": True}
 
 
 @router.post("/staff/push-subscribe")

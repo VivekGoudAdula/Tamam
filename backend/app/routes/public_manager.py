@@ -356,6 +356,28 @@ async def create_manager_walkin_table_booking(
     )
 
 
+@router.post("/table-bookings/{booking_id}/move")
+async def move_manager_table_booking(
+    booking_id: str,
+    payload: ManagerTableBookingMoveRequest,
+    current_user: ManagerUser,
+) -> dict[str, Any]:
+    """Move a table booking to another slot if seats allow."""
+    from app.table_booking_service import manager_move_table_booking
+
+    ensure_not_support_view(current_user)
+    req = payload
+    tdb = get_user_tenant_db(current_user)
+    return await manager_move_table_booking(
+        tdb,
+        booking_id,
+        new_date=req.date,
+        new_time=req.time,
+        new_restaurant_id=req.restaurant_id,
+        actor=current_user.id,
+    )
+
+
 @router.post("/table-bookings/{booking_id}/{action}")
 async def run_manager_table_booking_action(
     booking_id: str,
@@ -377,28 +399,6 @@ async def run_manager_table_booking_action(
         booking_id,
         action,
         reason=req.reason,
-        actor=current_user.id,
-    )
-
-
-@router.post("/table-bookings/{booking_id}/move")
-async def move_manager_table_booking(
-    booking_id: str,
-    payload: ManagerTableBookingMoveRequest,
-    current_user: ManagerUser,
-) -> dict[str, Any]:
-    """Move a table booking to another slot if seats allow."""
-    from app.table_booking_service import manager_move_table_booking
-
-    ensure_not_support_view(current_user)
-    req = payload
-    tdb = get_user_tenant_db(current_user)
-    return await manager_move_table_booking(
-        tdb,
-        booking_id,
-        new_date=req.date,
-        new_time=req.time,
-        new_restaurant_id=req.restaurant_id,
         actor=current_user.id,
     )
 

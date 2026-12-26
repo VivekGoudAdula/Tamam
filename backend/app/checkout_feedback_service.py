@@ -17,7 +17,12 @@ from app.config import get_settings
 from app.llm import chat_completion
 from app.safety import mask_email, mask_phone, redact_pii
 from app.security import seal_token, unseal_token
-from app.task_service import create_task_record, parse_object_id, record_audit_event
+from app.task_service import (
+    create_task_record,
+    parse_object_id,
+    record_audit_event,
+    set_room_status_audited,
+)
 from app.tenant import TenantDatabase, tenant_db
 
 logger = logging.getLogger("tamam.b7")
@@ -247,9 +252,9 @@ async def perform_checkout(
     if guest_lang not in {"en", "ar", "hi", "ru"}:
         guest_lang = "en"
 
-    # 1. Mark reservation checked_out (stay session keeps working until checkout + 2h)
-    await db["reservations"].update_one(
-        {"_id": reservation["_id"]},
+    # Claim the transition once, including when the guest and timer race.
+    claimed = await db["reservations"].update_one(
+        {"_id": reservation["_id"], "status": reservation["status"]},
         {
             "$set": {
                 "status": "checked_out",
@@ -260,11 +265,16 @@ async def perform_checkout(
         },
     )
 
+    if not claimed.modified_count:
+        raise HTTPException(409, "Stay status changed. Please refresh.")
+
     # 2. Mark room dirty and create housekeeping turnover task (high if arrival today)
     if room_number:
-        await db["rooms"].update_one(
-            {"number": room_number},
-            {"$set": {"status": "dirty", "updated_at": now}},
+        await set_room_status_audited(
+            db, room_number=room_number, new_status="dirty",
+            actor_id=actor_id, actor_role=actor_role,
+            actor_type="system" if source == "auto" else "user",
+            reason="Guest checkout", task_id=res_id,
         )
         tz = _hotel_tz(hotel_doc)
         today_start = datetime.combine(datetime.now(tz).date(), datetime.min.time(), tzinfo=UTC)
@@ -297,15 +307,14 @@ async def perform_checkout(
     # 3. Cancel open/unassigned guest tasks; mark acknowledged tasks as post_checkout
     guest_task_filter = {
         "$or": [{"guest_id": guest_id}, {"guest_id": res_id}],
-        "status": {"$in": ["open", "assigned", "acknowledged"]},
+        "status": {"$in": ["open", "queued", "assigned", "acknowledged"]},
         "source": {"$ne": "system"},
     }
     async for tdoc in db["tasks"].find(guest_task_filter):
         t_status = str(tdoc.get("status") or "")
-        is_unassigned = not tdoc.get("assigned_to")
-        if t_status == "open" or is_unassigned:
-            await db["tasks"].update_one(
-                {"_id": tdoc["_id"]},
+        if t_status != "acknowledged":
+            cancelled = await db["tasks"].update_one(
+                {"_id": tdoc["_id"], "status": t_status},
                 {
                     "$set": {
                         "status": "cancelled",
@@ -315,6 +324,8 @@ async def perform_checkout(
                     }
                 },
             )
+            if not cancelled.modified_count:
+                continue
             await record_audit_event(
                 db,
                 actor_id=actor_id,
@@ -428,7 +439,8 @@ async def process_checkout_and_feedback_tick(
 
     # 1. Auto-checkout past check_out_time + grace_hours
     tz = _hotel_tz(hotel_doc)
-    co_time_str = str(hotel_doc.get("check_out_time") or "12:00")
+    profile = await db["settings"].find_one({"key": "hotel_profile"}) or {}
+    co_time_str = str(profile.get("check_out_time") or hotel_doc.get("check_out_time") or "12:00")
     try:
         co_h, co_m = [int(x) for x in co_time_str.split(":")[:2]]
     except Exception:
@@ -794,7 +806,7 @@ async def get_feedback_kpi_summary(db: TenantDatabase) -> dict[str, Any]:
     )
     response_rate = round((len(submitted) / len(all_docs)) * 100, 1) if all_docs else 0.0
     recovery_open = await db["tasks"].count_documents(
-        {"source": "feedback", "status": {"$in": ["open", "assigned", "acknowledged"]}}
+        {"source": "feedback", "status": {"$in": ["open", "queued", "assigned", "acknowledged"]}}
     )
     topic_counts: Counter[str] = Counter()
     for d in submitted:

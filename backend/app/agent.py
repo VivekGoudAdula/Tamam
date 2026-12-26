@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.config import get_settings
@@ -616,6 +617,14 @@ def _next_clarifying_question(pending: dict[str, Any], rest_docs: list[dict[str,
     return "Could you confirm any special notes or preferences for your table?"
 
 
+def _fallback_key(title: str) -> str:
+    """Ignore polite wrappers on retries, retaining quantities and qualifiers."""
+    text = title.casefold().strip(" .?!")
+    text = re.sub(r"^(?:(?:please|(?:can|could|would) you) +)+", "", text)
+    text = re.sub(r"(?: +(?:please|again|to my room))+$", "", text)
+    return text.strip() or title
+
+
 def _summarize_fallback_task(
     *,
     message: str,
@@ -659,6 +668,24 @@ def _normalize_priority(value: Any) -> TaskPriority:
     if isinstance(value, str) and value in VALID_PRIORITIES:
         return value  # type: ignore[return-value]
     return "normal"
+
+
+async def _guest_reservation(db: Any, guest_id: str, room: str) -> dict[str, Any] | None:
+    """Stay links use reservation IDs. Legacy user sessions also require matching email."""
+    if not ObjectId.is_valid(guest_id):
+        return None
+    oid = ObjectId(guest_id)
+    query = {
+        "room_number": room,
+        "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]},
+    }
+    stay = await db["reservations"].find_one({**query, "_id": oid})
+    if stay:
+        return stay
+    user = await db["users"].find_one({"_id": oid})
+    if user and user.get("email"):
+        return await db["reservations"].find_one({**query, "guest_email": user["email"]})
+    return None
 
 
 async def _execute_tool(
@@ -758,9 +785,7 @@ async def _execute_tool(
         from app.checkout_feedback_service import compute_stay_balance
         from app.hotel_setup_service import get_hotel_profile
 
-        res_doc = await db["reservations"].find_one(
-            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing", "checked_out"]}}
-        )
+        res_doc = await _guest_reservation(db, guest_id, room)
         profile = await get_hotel_profile(db, getattr(db, "hotel_id", "") or "")
         hotel_currency = str(profile.get("currency") or "AED")
         balance = await compute_stay_balance(db, res_doc) if res_doc else {"currency": hotel_currency, "total_amount": 0, "amount_paid": 0, "balance_remaining": 0}
@@ -792,9 +817,7 @@ async def _execute_tool(
                 "ok": False,
                 "error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with new_check_out_weekday '{d_parsed.strftime('%A')}'.",
             }
-        res_doc = await db["reservations"].find_one(
-            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}}
-        )
+        res_doc = await _guest_reservation(db, guest_id, room)
         if not res_doc:
             return args, {"ok": False, "error": "No active reservation found for this stay."}
         hotel_doc = await get_hotel_by_id(db["reservations"]._col.database, getattr(db, "hotel_id", "") or "") or {}
@@ -818,9 +841,7 @@ async def _execute_tool(
                 "ok": False,
                 "error": f"{d_parsed.strftime('%d %b %Y')} is a {d_parsed.strftime('%A')}. Retry with date_weekday '{d_parsed.strftime('%A')}'.",
             }
-        res_doc = await db["reservations"].find_one(
-            {"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}}
-        )
+        res_doc = await _guest_reservation(db, guest_id, room)
         if not res_doc:
             return args, {"ok": False, "error": "No active reservation found for this stay."}
         hotel_doc = await get_hotel_by_id(db["reservations"]._col.database, getattr(db, "hotel_id", "") or "") or {}
@@ -1206,7 +1227,7 @@ async def run_guest_agent(
     if info_docs:
         info_lines = "\n".join(f"- {d.get('title', '')}: {d.get('text', '')}" for d in info_docs)
         system_prompt = f"{system_prompt}\n\nHotel Info & Policies:\n{info_lines}"
-    res_doc = await db["reservations"].find_one({"room_number": room, "status": {"$in": ["upcoming", "arriving", "in_house", "departing"]}})
+    res_doc = await _guest_reservation(db, guest_id, room)
     if res_doc:
         ci_val = res_doc["check_in"].date().isoformat() if isinstance(res_doc.get("check_in"), datetime) else str(res_doc.get("check_in") or "")
         co_val = res_doc["check_out"].date().isoformat() if isinstance(res_doc.get("check_out"), datetime) else str(res_doc.get("check_out") or "")
@@ -1355,7 +1376,11 @@ async def run_guest_agent(
         error_text = f"Unexpected agent error: {exc}"
 
     # Deterministic recovery for pending table requests if LLM failed/errored.
-    if (error_text or not reply_text) and tables_enabled and pending_state.get("intent") == "table_booking":
+    if (
+        (error_text or not reply_text) and tables_enabled
+        and pending_state.get("intent") == "table_booking"
+        and not match_restricted_action(message)
+    ):
         missing = pending_state.get("missing_slots") or []
         if not missing and not table_cards:
             from app.table_booking_service import propose_table
@@ -1391,7 +1416,16 @@ async def run_guest_agent(
         fallback_used = True
         if not error_text:
             error_text = "Empty reply from model"
-        if not created_tasks and not created_approvals and not table_cards:
+        if not any(
+            (
+                created_tasks,
+                created_approvals,
+                table_cards,
+                checkout_cards,
+                extension_cards,
+                early_departure_cards,
+            )
+        ):
             restricted = match_restricted_action(message)
             if restricted is not None and await is_action_approval_required(db, restricted[0]):
                 action_type, rule_desc = restricted
@@ -1402,29 +1436,45 @@ async def run_guest_agent(
                     room=room,
                     tier=tier,
                     action_type=action_type,
-                    summary=message.strip()[:200] or "Restricted guest request",
+                    summary=redacted_message.strip()[:200] or "Restricted guest request",
                     triggering_rule=rule_desc,
                     proposed_by="agent",
                 )
-            else:
+            elif not pending_state and not re.fullmatch(
+                r"(?:(?:hi|hey|hello|good (?:morning|afternoon|evening)|thanks?(?: you)?"
+                r"(?: so much)?|yes(?:,? confirm it)?|no|ok(?:ay)?|(?:can you )?help(?: me)?"
+                r"(?: with something)?|something|please|it|that|\d+)\b[ .!?]*)+",
+                message.strip(), re.I,
+            ):
                 fallback_title, fallback_desc = _summarize_fallback_task(
-                    message=message,
-                    history=history,
+                    message=redacted_message,
+                    history=[],
                     pending=pending_state,
                 )
                 fifteen_min_ago = datetime.now(UTC) - timedelta(minutes=15)
-                existing_fb = await db["tasks"].find_one(
+                candidates = db["tasks"].find(
                     {
                         "guest_id": guest_id,
                         "source": "agent",
-                        "status": {"$in": ["open", "acknowledged", "in_progress"]},
+                        "feasibility.result": "agent fallback",
+                        "status": {"$in": ["open", "queued", "assigned", "acknowledged"]},
                         "created_at": {"$gte": fifteen_min_ago},
                     },
                     sort=[("created_at", -1)],
                 )
+                existing_fb = None
+                key = _fallback_key(fallback_title)
+                async for candidate in candidates:
+                    if _fallback_key(candidate["title"]) == key:
+                        existing_fb = candidate
+                        break
                 if existing_fb is not None:
                     prev_desc = str(existing_fb.get("description") or "").strip()
-                    new_desc = f"{prev_desc}\n---\nUpdate: {message.strip()}" if prev_desc else fallback_desc
+                    new_desc = (
+                        f"{prev_desc}\n---\nUpdate: {redacted_message}"
+                        if prev_desc
+                        else fallback_desc
+                    )
                     await db["tasks"].update_one(
                         {"_id": existing_fb["_id"]},
                         {"$set": {"description": new_desc[:1200], "title": fallback_title, "updated_at": datetime.now(UTC)}},
@@ -1449,7 +1499,14 @@ async def run_guest_agent(
                         feasibility={"check": "none", "result": "agent fallback"},
                     )
                     created_tasks.append(fallback_task)
-        reply_text = FALLBACK_REPLY
+        reply_text = {
+            "ar": "تعذرت المعالجة التلقائية. يرجى مراجعة طلباتك أو التواصل مع الاستقبال.",
+            "hi": "स्वचालित प्रक्रिया पूरी नहीं हुई। अपने अनुरोध देखें या रिसेप्शन से संपर्क करें।",
+            "ru": "Не удалось завершить обработку. Проверьте заявки или обратитесь на стойку регистрации.",
+        }.get(
+            reply_language,
+            "I couldn't finish automatically. Please check your requests or contact reception.",
+        )
 
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
     error_type = _classify_error_type(error_text)

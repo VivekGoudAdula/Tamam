@@ -7,11 +7,17 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.agent import run_guest_agent
-from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, get_user_tenant_db, require_role
+from app.db import db_manager
+from app.dependencies import (
+    ACTIVE_STAY_STATUSES,
+    get_user_tenant_db,
+    require_role,
+    reservation_expiry,
+)
 from app.safety import redact_pii
 from app.schemas import (
-    GuestChatRequest,
     GuestCallbackCreateRequest,
+    GuestChatRequest,
     GuestEarlyDepartureRequest,
     GuestLanguageUpdate,
     GuestRequestCreate,
@@ -56,7 +62,7 @@ async def _get_active_reservation(db: Any, current_user: UserOut) -> dict[str, A
             co_utc = co_at.replace(tzinfo=UTC) if co_at.tzinfo is None else co_at.astimezone(UTC)
             if now <= co_utc + timedelta(hours=2):
                 return res_doc
-    if now > compute_stay_expiry(res_doc["check_out"]):
+    if now > await reservation_expiry(db, res_doc, current_user.hotel_timezone):
         return None
     return res_doc
 
@@ -131,9 +137,9 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
     policy_text = ""
     free_cancel_deadline = None
     if booking_doc:
-        if booking_doc.get("token_sealed"):
+        if booking_doc.get("manage_token_enc"):
             try:
-                manage_token = unseal_token(booking_doc["token_sealed"])
+                manage_token = unseal_token(booking_doc["manage_token_enc"])
             except Exception:
                 manage_token = None
         pol = booking_doc.get("policy_snapshot") or {}
@@ -555,7 +561,6 @@ async def list_in_stay_table_bookings(current_user: GuestUser) -> list[dict[str,
 async def get_guest_checkout_summary(current_user: GuestUser) -> dict[str, Any]:
     """Return checkout eligibility, balance summary, and feedback token if checked out."""
     from app.checkout_feedback_service import compute_stay_balance
-    from app.db import db_manager
     from app.platform import get_hotel_by_id
     from app.security import unseal_token
 
@@ -585,7 +590,6 @@ async def get_guest_checkout_summary(current_user: GuestUser) -> dict[str, Any]:
 async def guest_self_checkout(current_user: GuestUser) -> dict[str, Any]:
     """Commit guest self-checkout from the stay app."""
     from app.checkout_feedback_service import perform_checkout
-    from app.db import db_manager
     from app.platform import get_hotel_by_id
 
     db = get_user_tenant_db(current_user)
@@ -609,7 +613,6 @@ async def guest_request_stay_extension(
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Create a stay extension request (and manager approval or auto-approval) on guest click."""
-    from app.db import db_manager
     from app.platform import get_hotel_by_id
     from app.stay_modification_service import request_extension
 
@@ -634,7 +637,6 @@ async def guest_confirm_early_departure(
     current_user: GuestUser,
 ) -> dict[str, Any]:
     """Move check-out earlier (running checkout if today) and create refund approval if requested."""
-    from app.db import db_manager
     from app.platform import get_hotel_by_id
     from app.stay_modification_service import confirm_early_departure
 
@@ -662,7 +664,6 @@ async def create_guest_callback_route(
 ) -> dict[str, Any]:
     """Request an agent-initiated callback call from the stay app."""
     from app.callback_service import create_and_place_callback
-    from app.db import db_manager
     from app.platform import get_hotel_by_id
 
     db = get_user_tenant_db(current_user)

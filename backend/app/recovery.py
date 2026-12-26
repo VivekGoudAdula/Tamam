@@ -54,6 +54,9 @@ async def _get_guest_language(db: AsyncDatabase, guest_id: str | None) -> str | 
     if not guest_id:
         return None
     try:
+        stay = await db["reservations"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1})
+        if stay and stay.get("reply_language"):
+            return str(stay["reply_language"])
         user_doc = await db["users"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1})
     except Exception:
         return None
@@ -143,6 +146,7 @@ def _format_ranking_note(staff_name: str, meta: dict[str, Any]) -> str:
         f"Auto-assigned to {staff_name} ("
         f"availability={meta['availability']}, "
         f"active_tasks={meta['active_tasks']}/{meta['capacity']}, "
+        f"language_match={meta['language_match']}, "
         f"idle={idle}, "
         f"priority={meta['priority']})"
     )
@@ -194,7 +198,7 @@ async def _notify_supervisor_urgent_busy(
 async def _process_open_tasks(db: AsyncDatabase, now: datetime, sla_scale: float) -> None:
     """Rule 1 (v2): Assign available staff ranked by load & idle; queue if none; escalate past SLA."""
     cursor = db["tasks"].find(
-        {"status": {"$in": ["open", "queued"]}, "assigned_to": None, "escalated": {"$ne": True}}
+        {"status": {"$in": ["open", "queued"]}, "assigned_to": None}
     )
     async for task_doc in cursor:
         task_id = str(task_doc["_id"])

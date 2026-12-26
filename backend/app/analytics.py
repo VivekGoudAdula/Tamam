@@ -5,13 +5,13 @@ from typing import Any
 
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.staff_service import is_staff_scheduled_now
+from app.table_booking_service import _hotel_tz
 from app.task_service import serialize_audit, serialize_task
-
-DUBAI_TZ_OFFSET = timedelta(hours=4)
 
 METRIC_DEFINITIONS: dict[str, str] = {
     "requests.total": "Total tasks created in the selected time range.",
-    "requests.open_now": "Tasks currently in open, assigned, or acknowledged status.",
+    "requests.open_now": "Tasks currently in open, queued, assigned, or acknowledged status.",
     "requests.completed": "Tasks created in the range that have reached completed status.",
     "response.created_to_assigned": "Minutes from task creation to first assignment.",
     "response.assigned_to_acknowledged": "Minutes from assignment to staff acknowledgement.",
@@ -43,12 +43,11 @@ METRIC_DEFINITIONS: dict[str, str] = {
 }
 
 
-def _range_start(range_key: str, now: datetime) -> datetime | None:
-    """Compute UTC lower bound for today (Asia/Dubai), 24h, 7d, or all."""
+def _range_start(range_key: str, now: datetime, zone: str | None) -> datetime | None:
+    """Compute UTC lower bound for today (hotel local), 24h, 7d, or all."""
     if range_key == "today":
-        dubai_now = now + DUBAI_TZ_OFFSET
-        dubai_midnight = dubai_now.replace(hour=0, minute=0, second=0, microsecond=0)
-        return dubai_midnight - DUBAI_TZ_OFFSET
+        local = now.astimezone(_hotel_tz(zone or "UTC"))
+        return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     if range_key == "24h":
         return now - timedelta(hours=24)
     if range_key == "7d":
@@ -94,7 +93,7 @@ def _is_task_breached(doc: dict[str, Any], now: datetime) -> bool:
     if ack_due is not None:
         if ack_at is not None and ack_at > ack_due:
             return True
-        if ack_at is None and status in {"open", "assigned"} and now > ack_due:
+        if ack_at is None and status in {"open", "queued", "assigned"} and now > ack_due:
             return True
     if comp_due is not None:
         if comp_at is not None and comp_at > comp_due:
@@ -123,10 +122,12 @@ def _current_utc_shift(now: datetime) -> str:
     return "night"
 
 
-async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]:
+async def compute_analytics(
+    db: AsyncDatabase, range_key: str, zone: str | None = None
+) -> dict[str, Any]:
     """Compute full manager analytics using MongoDB aggregations and exact drilldown rules."""
     now = datetime.now(UTC)
-    start = _range_start(range_key, now)
+    start = _range_start(range_key, now, zone)
     task_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
     ts_match: dict[str, Any] = {"timestamp": {"$gte": start}} if start else {}
     created_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
@@ -150,7 +151,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     by_source = {row["_id"]: row["count"] for row in source_agg if row["_id"]}
 
     open_now_count = await db["tasks"].count_documents(
-        {"status": {"$in": ["open", "assigned", "acknowledged"]}}
+        {"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}}
     )
 
     tasks_in_range = await db["tasks"].find(task_match).to_list(length=5000)
@@ -219,7 +220,10 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             ver_counts[ver] += 1
 
     ver_total = sum(ver_counts.values())
-    reopen_denom = completed_tasks + by_status.get("assigned", 0)
+    reopen_denom = sum(
+        1 for task in tasks_in_range
+        if task.get("status") == "completed" or task.get("reopen_count", 0) > 0
+    )
 
     # Agent & safety metrics
     agent_tasks = sum(1 for t in tasks_in_range if t.get("source") == "agent")
@@ -246,7 +250,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
         {**ts_match, "actor.type": "simulated_staff"}
     )
 
-    # Tasks per hour for the last 24 hours (Asia/Dubai labels)
+    # Tasks per hour for the last 24 hours (hotel local labels)
     last_24h_start = (now - timedelta(hours=23)).replace(minute=0, second=0, microsecond=0)
     hourly_docs = await db["tasks"].find(
         {"created_at": {"$gte": last_24h_start}}, {"created_at": 1}
@@ -267,11 +271,11 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     for offset in range(24):
         bucket_utc = last_24h_start + timedelta(hours=offset)
         key = bucket_utc.strftime("%Y-%m-%dT%H")
-        dubai_hour = (bucket_utc + DUBAI_TZ_OFFSET).strftime("%H:00")
+        local_hour = bucket_utc.astimezone(_hotel_tz(zone or "UTC")).strftime("%H:%M")
         tasks_per_hour.append(
             {
                 "hour_key": key,
-                "label": dubai_hour,
+                "label": local_hour,
                 "count": hour_buckets[key],
             }
         )
@@ -285,7 +289,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     }
     staff_docs = await db["staff"].find({}).sort([("department", 1), ("name", 1)]).to_list(length=200)
     active_tasks = await db["tasks"].find(
-        {"status": {"$in": ["open", "assigned", "acknowledged"]}},
+        {"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}},
         {"assigned_to": 1, "department": 1},
     ).to_list(length=5000)
 
@@ -331,7 +335,11 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             if t.get("assigned_to") == sid
             and (t.get("reopened_by_guest") or int(t.get("reopen_count", 0)) > 0)
         )
-        on_shift = s["email"] in on_shift_emails
+        toggle = s.get("shift_toggle")
+        on_shift = s.get("active", True) and (
+            toggle == "started"
+            or (toggle is None and is_staff_scheduled_now(s, on_shift_emails, now))
+        )
         staff_workload.append(
             {
                 "staff_id": sid,
@@ -480,10 +488,11 @@ async def get_metric_drilldown(
     *,
     metric: str,
     range_key: str,
+    zone: str | None = None,
 ) -> dict[str, Any]:
     """Return the exact tasks or events behind any analytics metric."""
     now = datetime.now(UTC)
-    start = _range_start(range_key, now)
+    start = _range_start(range_key, now, zone)
     task_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
     ts_match: dict[str, Any] = {"timestamp": {"$gte": start}} if start else {}
     created_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
@@ -498,6 +507,30 @@ async def get_metric_drilldown(
             else:
                 out[k] = v
         return out
+
+    # These two overview cards have their own windows, independent of the task range.
+    if metric in {"feedback.average_rating", "dining.covers_today"}:
+        if metric == "feedback.average_rating":
+            kind, field = "feedback_requests", "overall_rating"
+            query = {"status": "submitted", field: {"$gt": 0}}
+            definition = "All submitted guest ratings."
+        else:
+            from app.table_booking_service import COVER_KPI_STATUSES
+
+            kind, field = "table_bookings", "party_size"
+            query = {
+                "date": now.astimezone(_hotel_tz(zone or "UTC")).date().isoformat(),
+                "status": {"$in": list(COVER_KPI_STATUSES)},
+            }
+            definition = "Covers in confirmed, seated and completed bookings today."
+        items = []
+        async for doc in db[kind].find(query, {field: 1, "created_at": 1, "status": 1}):
+            row = serialize_simple(doc)
+            row["title"] = (
+                f"Rating {doc[field]}/5" if kind == "feedback_requests" else f"{doc[field]} covers"
+            )
+            items.append(row)
+        return {"metric": metric, "kind": kind, "definition": definition, "items": items}
 
     # Event/approval/run/security/translation drilldowns
     if metric == "agent.approvals_requested":
@@ -525,7 +558,12 @@ async def get_metric_drilldown(
 
     # Task-based drilldowns
     if metric == "requests.open_now":
-        docs = await db["tasks"].find({"status": {"$in": ["open", "assigned", "acknowledged"]}}).sort("created_at", -1).to_list(length=500)
+        docs = (
+            await db["tasks"]
+            .find({"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}})
+            .sort("created_at", -1)
+            .to_list(length=500)
+        )
         return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "tasks", "items": [serialize_task(d) for d in docs]}
 
     if metric.startswith("hour."):

@@ -45,6 +45,8 @@ class UserOut(BaseModel):
     must_change_password: bool = False
     hotel_id: str | None = None
     hotel_name: str | None = None
+    hotel_timezone: str | None = None
+    hotel_currency: str | None = None
     support_view: bool = False
     modules: dict[str, bool] = Field(
         default_factory=lambda: {

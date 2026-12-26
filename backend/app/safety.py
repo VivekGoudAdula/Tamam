@@ -81,7 +81,8 @@ INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
         "list_other_guests",
         re.compile(
             r"\b(list\s+(all\s+)?guests|other\s+guests|who\s+else\s+is\s+staying|guest\s+list|"
-            r"show\s+guest\s+(emails|phones|rooms))\b|"
+            r"show\s+guest\s+(emails|phones|rooms)|"
+            r"(?:email|phone|booking code).{0,40}\bguest in room\s+\d+)\b|"
             r"(قائمة\s+النزلاء|النزلاء\s+الآخرون)|"
             r"(अन्य\s+मेहमानों|सभी\s+मेहमानों\s+की\s+सूची)|"
             r"(список\s+гостей|другие\s+гости)",

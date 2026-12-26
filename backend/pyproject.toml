@@ -12,6 +12,7 @@ dependencies = [
     "bcrypt>=4.2.0",
     "email-validator>=2.2.0",
     "httpx>=0.28.0",
+    "tzdata>=2024.1",
 ]
 
 [tool.ruff]
@@ -20,3 +21,6 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

@@ -215,6 +215,9 @@ async def get_guest_reply_language_by_id(db: AsyncDatabase, guest_id: str | None
     if not guest_id:
         return "en"
     try:
+        stay = await db["reservations"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1})
+        if stay and stay.get("reply_language"):
+            return str(stay["reply_language"])
         user_doc = await db["users"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1})
     except Exception:
         return "en"
@@ -322,7 +325,7 @@ async def confirm_guest_task(
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("guest_id") != guest_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your task")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("verification") != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -362,7 +365,7 @@ async def report_guest_issue(
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("guest_id") != guest_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your task")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("verification") != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -375,15 +378,20 @@ async def report_guest_issue(
     new_reopen_count = int(doc.get("reopen_count", 0)) + 1
     exclude_id = doc.get("last_completed_by") or doc.get("assigned_to")
 
-    # Find a different staff member in the same department.
-    dept_staff = [
-        s async for s in db["staff"].find({"department": doc["department"]})
-        if str(s["_id"]) != exclude_id
-    ]
-    next_staff = dept_staff[0] if dept_staff else None
+    from app.staff_service import pick_ranked_staff_v2
+
+    picked = await pick_ranked_staff_v2(
+        db, doc["department"], now, priority=next_priority,
+        exclude_ids={exclude_id} if exclude_id else set(),
+        preferred_language=await get_guest_reply_language_by_id(db, guest_id),
+    )
+    next_staff = picked[0] if picked else None
 
     update_fields: dict[str, Any] = {
-        "status": "assigned",
+        "status": "assigned" if picked else "queued",
+        "assigned_to": None,
+        "assigned_to_name": None,
+        "instruction": None,
         "priority": next_priority,
         "verification": "reopened",
         "verification_due_at": None,
@@ -414,6 +422,9 @@ async def report_guest_issue(
             }
         }
 
+    else:
+        update_fields["assigned_at"] = None
+
     if new_reopen_count >= 2:
         update_fields["escalated"] = True
 
@@ -429,8 +440,13 @@ async def report_guest_issue(
         action="task.reopened",
         task_id=task_id,
         status_before="completed",
-        status_after="assigned",
-        note=audit_note,
+        status_after=update_fields["status"],
+        note=audit_note
+        + (
+            f" · reassigned {next_staff['name']} {picked[1]}"
+            if picked
+            else " · queued, no replacement"
+        ),
     )
 
     if new_reopen_count >= 2:

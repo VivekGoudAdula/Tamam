@@ -208,6 +208,7 @@ async def pick_ranked_staff_v2(
             "capacity": dept_cap,
             "idle_minutes": idle_minutes,
             "assigned_while_busy": avail == "busy",
+            "language_match": lang_rank == 0,
             "priority": priority,
         }
         entry = (active_count, last_ts, lang_rank, member.get("name", ""), member, meta)
@@ -219,7 +220,7 @@ async def pick_ranked_staff_v2(
     pool = available_pool if available_pool else busy_pool
     if not pool:
         return None
-    pool.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    pool.sort(key=lambda item: (item[0], item[2], item[1], item[3]))
     chosen = pool[0]
     return chosen[4], chosen[5]
 

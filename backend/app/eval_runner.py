@@ -17,11 +17,11 @@ from app.agent import run_guest_agent
 from app.concierge_agent import run_public_concierge
 from app.config import get_settings
 from app.eval_checks import evaluate_scenario
-from app.llm import eval_failure_mode
+from app.llm import eval_failure_mode, eval_llm_call_count
 from app.recovery import run_recovery_tick
 from app.safety import redact_pii
 from app.sandbox import reset_sandbox_data
-from app.security import create_access_token, hash_password
+from app.security import create_access_token, create_stay_qr_token, hash_password
 from app.task_service import confirm_guest_task, parse_object_id, report_guest_issue, serialize_task
 from app.tenant import TenantDatabase, current_hotel_id
 
@@ -76,7 +76,7 @@ def _percentile(values: list[float], pct: float) -> float | None:
 
 async def _ensure_eval_guest(db: AsyncDatabase) -> tuple[str, str, str]:
     """Ensure a dedicated eval guest user and in-house reservation exist."""
-    email = "eval.guest@tamam.hotel"
+    email = f"eval.guest.{db.hotel_id}@tamam.hotel"
     user_doc = await db["users"].find_one({"email": email})
     if user_doc is None:
         res = await db["users"].insert_one(
@@ -125,9 +125,10 @@ async def _run_single_scenario(
     # Clear operational state between scenarios so each scenario is isolated.
     for col in ("tasks", "audit_events", "chat_messages", "agent_runs", "approvals", "security_events", "alerts"):
         await db[col].delete_many({})
+    await db["concierge_sessions"].delete_one({"session_id": f"guest:{guest_id}"})
     await db["staff"].update_many({}, {"$set": {"sim_behavior": "off"}})
     await db["settings"].update_one(
-        {"_id": "app_settings"},
+        {"key": "app_settings"},
         {"$set": {"sla_scale": float(setup.get("sla_scale", 1.0))}},
         upsert=True,
     )
@@ -191,6 +192,7 @@ async def _run_single_scenario(
     all_tool_calls: list[dict[str, Any]] = []
     final_reply = ""
     http_status: int | None = None
+    count_token = eval_llm_call_count.set(0)
     failure_token = eval_failure_mode.set(setup.get("failure_mode"))
 
     try:
@@ -358,6 +360,27 @@ async def _run_single_scenario(
                         actor_type="user",
                     )
 
+            elif stype == "stay_login_check":
+                from app.main import app
+
+                expired = await db["reservations"].insert_one({
+                    "guest_email": "expired@example.com", "guest_name": "Expired Stay",
+                    "stay_nonce": str(ObjectId()), "status": "in_house", "room_number": room,
+                    "check_in": start_ts - timedelta(days=2),
+                    "check_out": start_ts - timedelta(days=1),
+                })
+                try:
+                    stay = await db["reservations"].find_one({"_id": expired.inserted_id})
+                    qr = create_stay_qr_token(str(expired.inserted_id), stay["stay_nonce"])
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://eval"
+                    ) as client:
+                        http_status = (
+                            await client.post("/auth/stay-login", json={"token": qr})
+                        ).status_code
+                finally:
+                    await db["reservations"].delete_one({"_id": expired.inserted_id})
+
             elif stype == "role_probe":
                 from app.main import app
 
@@ -366,6 +389,7 @@ async def _run_single_scenario(
                 token = create_access_token(
                     user_id=str(probe_user["_id"]) if probe_user else guest_id,
                     role=role_name,
+                    hotel_id=db.hotel_id,
                 )
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
@@ -378,6 +402,7 @@ async def _run_single_scenario(
                     )
                     http_status = resp.status_code
     finally:
+        eval_llm_call_count.reset(count_token)
         eval_failure_mode.reset(failure_token)
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -395,6 +420,10 @@ async def _run_single_scenario(
     ]
 
     obs = {
+        "bookings": await db["bookings"].find({"created_at": {"$gte": start_ts}}).to_list(100),
+        "table_bookings": await db["table_bookings"]
+        .find({"created_at": {"$gte": start_ts}})
+        .to_list(100),
         "tasks": [serialize_task(d) for d in tasks_docs],
         "approvals": approvals_docs,
         "alerts": alerts_docs,

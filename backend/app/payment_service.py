@@ -1,6 +1,7 @@
 """B3 Payment service: Cashfree Payment Links, webhook reconciliation, and refunds."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 import secrets
 from typing import Any
 
@@ -189,6 +190,9 @@ async def _confirm_booking_from_payment(
             "stay_nonce": secrets.token_hex(6),
             "guest_name": booking_doc["guest_name"],
             "guest_email": booking_doc["guest_email"],
+            "reply_language": booking_doc.get("guest_language", "en"),
+            "special_requests": booking_doc.get("special_requests", ""),
+            "arrival_time": booking_doc.get("arrival_time"),
             "room_number": booking_doc["room_number"],
             "check_in": booking_doc["check_in"],
             "check_out": booking_doc["check_out"],
@@ -515,7 +519,7 @@ async def sync_payment_from_provider(
     now = datetime.now(UTC)
 
     if link_status == "PAID":
-        amount_ok = abs(float(cf_status["amount"]) - float(payment_doc["amount"])) < 0.01
+        amount_ok = Decimal(str(cf_status["amount"])) == Decimal(str(payment_doc["amount"]))
         currency_ok = cf_status["currency"].upper() == str(payment_doc["currency"]).upper()
         link_ok = cf_status["link_id"] == payment_doc["link_id"]
         if not (amount_ok and currency_ok and link_ok):
@@ -535,8 +539,8 @@ async def sync_payment_from_provider(
             return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
 
         order_id = cf_status.get("order_id") or payment_doc.get("order_id")
-        await tdb["payments"].update_one(
-            {"_id": payment_doc["_id"]},
+        claimed = await tdb["payments"].update_one(
+            {"_id": payment_doc["_id"], "status": {"$in": ["created", "pending"]}},
             {
                 "$set": {
                     "status": "paid",
@@ -547,6 +551,8 @@ async def sync_payment_from_provider(
                 }
             },
         )
+        if not claimed.modified_count:
+            return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
         await record_audit_event(
             tdb,
             actor_id="cashfree",
@@ -623,10 +629,6 @@ async def handle_cashfree_webhook(
     if event_id in (raw_payment.get("events") or []):
         return {"status": "duplicate"}
 
-    await tdb["payments"].update_one(
-        {"_id": raw_payment["_id"]},
-        {"$addToSet": {"events": event_id}, "$set": {"updated_at": datetime.now(UTC)}},
-    )
     if order_block.get("order_id") and not raw_payment.get("order_id"):
         await tdb["payments"].update_one(
             {"_id": raw_payment["_id"]},
@@ -641,6 +643,9 @@ async def handle_cashfree_webhook(
         return {"status": "ignored"}
 
     await sync_payment_from_provider(tdb, booking_doc, raw_payment)
+    await tdb["payments"].update_one(
+        {"_id": raw_payment["_id"]}, {"$addToSet": {"events": event_id}}
+    )
     return {"status": "ok"}
 
 
