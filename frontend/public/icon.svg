@@ -1,10 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#070D1F" />
-  <path
-    d="M64 20 L74 54 L108 64 L74 74 L64 108 L54 74 L20 64 L54 54 Z"
-    fill="none"
-    stroke="#C9A24B"
-    stroke-width="5"
-  />
-  <circle cx="64" cy="64" r="10" fill="#E4CB8A" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" role="img" aria-label="Tamam">
+  <rect width="128" height="128" rx="28" fill="#070D1F"/>
+  <path fill="#E4B553" d="M20 108V64C20 36 48 33 64 14C80 33 108 36 108 64V108H97V65C97 44 76 42 64 29C52 42 31 44 31 65V108Z
+       M39 54H89V74H87Q84 62 72 62V93Q72 103 82 105V108H46V105Q56 103 56 93V62Q44 62 41 74H39Z"/>
 </svg>
