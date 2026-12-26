@@ -137,7 +137,9 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 
 def seal_token(raw_token: str) -> str:
-    """Symmetrically obfuscate a random token with a key derived from JWT_SECRET for server-side email links."""
+    """Symmetrically obfuscate a random token with a key derived from JWT_SECRET for
+    server-side email links.
+    """
     secret = get_settings().jwt_secret or "tamam-fallback"
     raw_bytes = raw_token.encode("utf-8")
     pad = hashlib.sha256(secret.encode("utf-8")).digest()

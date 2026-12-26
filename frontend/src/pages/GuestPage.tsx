@@ -23,7 +23,7 @@ import {
 import { Badge, Button, Card, EmptyState, Modal, Skeleton, Toast } from "../components/ui";
 import { CallbackPhoneWidget } from "../components/CallbackPhoneWidget";
 import { useAuth } from "../context/AuthContext";
-import { API_URL, ApiError, apiRequest } from "../lib/api";
+import { API_URL, ApiError, apiRequest, clearStoredToken } from "../lib/api";
 import type { TaskItem } from "../types/tasks";
 
 interface ChatTaskChip {
@@ -300,7 +300,7 @@ export function GuestPage() {
   const isRtl = replyLanguage === "ar";
   const locale = replyLanguage === "ar" ? "ar-AE" : replyLanguage === "hi" ? "hi-IN" : replyLanguage === "ru" ? "ru-RU" : "en-GB";
   const hotelName = stayInfo?.hotel_name || user?.hotel_name || "Your Stay";
-  const hotelTz = stayInfo?.hotel_timezone || "Asia/Dubai";
+  const hotelTz = stayInfo?.hotel_timezone || "UTC";
   const firstName = useMemo(() => (user?.name || "Guest").trim().split(/\s+/)[0] || "Guest", [user?.name]);
   const initials = useMemo(() => {
     const parts = (user?.name || "G").trim().split(/\s+/);
@@ -339,9 +339,12 @@ export function GuestPage() {
     return `${roomNumber ? `Room ${roomNumber} · ` : ""}Check-out ${coRel}, ${formatTime12h(stayInfo.check_out_time)}`;
   }, [stayInfo, phase, hotelTz, locale, roomNumber]);
 
+  const chatRevision = useRef(0);
   const loadChat = useCallback(async () => {
+    const revision = ++chatRevision.current;
     try {
       const serverMsgs = await apiRequest<ChatMessage[]>("/guest/chat");
+      if (revision !== chatRevision.current) return;
       setMessages((prev) => {
         const serverIds = new Set(serverMsgs.map((m) => m.id));
         const serverClientIds = new Set(
@@ -369,11 +372,11 @@ export function GuestPage() {
     }
   }, []);
 
-  const loadStayInfo = useCallback(async () => {
+  const loadStayInfo = useCallback(async (refresh = false) => {
     try {
       const data = await apiRequest<StayInfoPayload>("/guest/stay-info");
       setStayInfo(data);
-      if (data.pre_arrival) setPreArrival(data.pre_arrival);
+      if (!refresh && data.pre_arrival) setPreArrival(data.pre_arrival);
     } catch {
       // Ignore transient errors.
     }
@@ -389,6 +392,7 @@ export function GuestPage() {
   }, []);
 
   useEffect(() => {
+    if (phase === "after_stay" || checkingOut) return;
     let active = true;
     async function init() {
       await Promise.all([loadLanguage(), loadChat(), loadRequests(), loadStayInfo()]);
@@ -398,12 +402,13 @@ export function GuestPage() {
     const timer = window.setInterval(() => {
       void loadChat();
       void loadRequests();
+      if (phase === "pre_arrival") void loadStayInfo(true);
     }, 5000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [loadLanguage, loadChat, loadRequests, loadStayInfo]);
+  }, [loadLanguage, loadChat, loadRequests, loadStayInfo, phase, checkingOut]);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -507,6 +512,8 @@ export function GuestPage() {
       });
       window.clearTimeout(timeoutId);
       setSending(false);
+      // Ignore a poll that began before this reply committed.
+      chatRevision.current += 1;
       setMessages((prev) => {
         const updated = prev.map((m) =>
           m.client_message_id === clientMsgId || m.id === clientMsgId
@@ -593,8 +600,13 @@ export function GuestPage() {
     setCheckingOut(true);
     setChatError(null);
     try {
-      await apiRequest("/guest/checkout", { method: "POST" });
-      await Promise.all([loadStayInfo(), loadChat(), loadRequests()]);
+      // Checkout ends the stay session. Use the receipt instead of polling with a revoked token.
+      const receipt = await apiRequest<{ feedback_token: string | null }>("/guest/checkout", { method: "POST" });
+      clearStoredToken();
+      setStayInfo((current) => current && {
+        ...current, stay_status: "checked_out", feedback_token: receipt.feedback_token,
+      });
+      setActiveTab("stay");
     } catch (err) {
       setChatError(err instanceof ApiError ? err.message : "Could not complete check-out");
     } finally {

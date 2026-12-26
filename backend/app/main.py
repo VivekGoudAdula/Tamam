@@ -13,7 +13,19 @@ from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 from app.config import get_settings
 from app.db import db_manager
 from app.recovery import recovery_worker_loop
-from app.routes import auth, guest, hotel_setup, manager, platform, public, public_manager, roles, tasks, voice, webhooks
+from app.routes import (
+    auth,
+    guest,
+    hotel_setup,
+    manager,
+    platform,
+    public,
+    public_manager,
+    roles,
+    tasks,
+    voice,
+    webhooks,
+)
 
 settings = get_settings()
 
@@ -68,7 +80,11 @@ async def mongo_unavailable_handler(_request: Request, _exc: Exception) -> JSONR
     """Return a clean 503 response when MongoDB Atlas is temporarily unreachable."""
     return JSONResponse(
         status_code=503,
-        content={"detail": "Database temporarily unreachable. Please check your internet connection and retry."},
+        content={
+            ("detail"): (
+                "Database temporarily unreachable. Please check your internet connection and retry."
+            )
+        },
     )
 
 

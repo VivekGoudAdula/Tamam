@@ -20,7 +20,9 @@ async def seed_users() -> None:
     if not settings.mongodb_uri:
         raise RuntimeError("MONGODB_URI is required to run the seed script.")
     if not settings.superadmin_email.strip() or not settings.superadmin_password.strip():
-        raise RuntimeError("SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD are required to run the seed script.")
+        raise RuntimeError(
+            "SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD are required to run the seed script."
+        )
 
     manager = DatabaseManager(
         mongodb_uri=settings.mongodb_uri,

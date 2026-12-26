@@ -12,6 +12,8 @@ export interface User {
   must_change_password?: boolean;
   hotel_id?: string | null;
   hotel_name?: string | null;
+  hotel_timezone?: string | null;
+  hotel_currency?: string | null;
   support_view?: boolean;
   modules?: {
     core: boolean;

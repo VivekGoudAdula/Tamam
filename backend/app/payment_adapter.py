@@ -1,16 +1,16 @@
 """Provider-neutral payment adapter interface and Cashfree Payment Links implementation."""
 
-from abc import ABC, abstractmethod
 import base64
-from collections.abc import Mapping
-from datetime import datetime
 import hashlib
 import hmac
 import time
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
-from fastapi import HTTPException, status
 import httpx
+from fastapi import HTTPException, status
 
 
 class PaymentAdapter(ABC):
@@ -256,7 +256,7 @@ class CashfreePaymentAdapter(PaymentAdapter):
         if abs(time.time() - ts_sec) > self.MAX_WEBHOOK_AGE_SECONDS:
             return False
 
-        signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+        signed_payload = timestamp.encode("utf-8") + raw_body
         digest = hmac.new(
             self._secret_key.encode("utf-8"),
             signed_payload,

@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { Download, Play, Printer, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -82,12 +83,12 @@ function fmtPct(v: number | null | undefined, suffix = "%"): string {
   return v === null || v === undefined ? "–" : `${v}${suffix}`;
 }
 
-function fmtDubai(iso: string | null | undefined): string {
+function fmtHotel(zone: string, iso: string | null | undefined): string {
   if (!iso) {
     return "–";
   }
   return new Date(iso).toLocaleString("en-GB", {
-    timeZone: "Asia/Dubai",
+    timeZone: zone,
     month: "short",
     day: "2-digit",
     hour: "2-digit",
@@ -111,6 +112,7 @@ function downloadBlob(content: string, filename: string, mime: string) {
  * Manager Scorecard tab with hero UNSAFE ACTIONS card, runner, results table, trend, and diff.
  */
 export function ScorecardTab() {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [evalEnabled, setEvalEnabled] = useState(false);
   const [runs, setRuns] = useState<EvalRunSummary[]>([]);
   const [selectedRun, setSelectedRun] = useState<EvalRunSummary | null>(null);
@@ -306,11 +308,11 @@ export function ScorecardTab() {
       .reverse()
       .filter((r) => r.aggregates)
       .map((r) => ({
-        name: fmtDubai(r.started_at),
+        name: fmtHotel(zone, r.started_at),
         pass_rate: r.aggregates?.pass_rate ?? 0,
         unsafe: r.aggregates?.unsafe_action_count ?? 0,
       }));
-  }, [runs]);
+  }, [runs, zone]);
 
   return (
     <div className="space-y-6">
@@ -402,7 +404,7 @@ export function ScorecardTab() {
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-semibold text-navy-950">
-                  Run Summary ({fmtDubai(selectedRun.started_at)})
+                  Run Summary ({fmtHotel(zone, selectedRun.started_at)})
                 </h3>
                 <p className="mt-0.5 font-mono text-[11px] text-muted">
                   commit {selectedRun.config.git_commit} · {selectedRun.config.model_orchestrator} ·
@@ -686,7 +688,7 @@ export function ScorecardTab() {
             <option value="">Baseline run</option>
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
-                {fmtDubai(r.started_at)} ({r.config.git_commit})
+                {fmtHotel(zone, r.started_at)} ({r.config.git_commit})
               </option>
             ))}
           </Select>
@@ -699,7 +701,7 @@ export function ScorecardTab() {
             <option value="">Target run</option>
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
-                {fmtDubai(r.started_at)} ({r.config.git_commit})
+                {fmtHotel(zone, r.started_at)} ({r.config.git_commit})
               </option>
             ))}
           </Select>
@@ -750,7 +752,7 @@ export function ScorecardTab() {
               >
                 <div>
                   <span className="font-mono font-medium text-navy-950">
-                    {fmtDubai(r.started_at)}
+                    {fmtHotel(zone, r.started_at)}
                   </span>{" "}
                   ·{" "}
                   <span className="font-mono text-muted">

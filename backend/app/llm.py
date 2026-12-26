@@ -89,7 +89,11 @@ async def chat_completion(
                 raise LLMError(last_error, error_type=last_type) from exc
 
             if response.status_code in RETRYABLE_STATUS_CODES:
-                last_type = "rate_limit_429" if response.status_code == 429 else f"provider_{response.status_code}"
+                last_type = (
+                    "rate_limit_429"
+                    if response.status_code == 429
+                    else f"provider_{response.status_code}"
+                )
                 last_error = f"HTTP {response.status_code}: {response.text[:200]}"
                 if attempt < MAX_RETRIES:
                     await asyncio.sleep(0.8 * (2**attempt))
@@ -112,7 +116,9 @@ async def chat_completion(
                 data = response.json()
                 choice = data["choices"][0]["message"]
             except (ValueError, KeyError, IndexError, TypeError) as exc:
-                raise LLMError("Malformed response from LLM provider", error_type="malformed_response") from exc
+                raise LLMError(
+                    "Malformed response from LLM provider", error_type="malformed_response"
+                ) from exc
 
             usage = data.get("usage") or {}
             try:

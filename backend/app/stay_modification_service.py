@@ -1,7 +1,9 @@
-"""V0 Stay Extension & Early Departure engine (reusing availability, approvals, payments, and checkout)."""
+"""V0 Stay Extension & Early Departure engine (reusing availability, approvals,
+payments, and checkout).
+"""
 
-from datetime import UTC, date, datetime, timedelta
 import secrets
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -92,7 +94,13 @@ async def propose_extension(
     if new_co <= old_co:
         return {
             "ok": False,
-            "error": f"New check-out ({_fmt_date_with_weekday(new_co)}) must be after your current check-out ({_fmt_date_with_weekday(old_co)}).",
+            ("error"): (
+                "New check-out ("
+                f"{_fmt_date_with_weekday(new_co)}"
+                ") must be after your current check-out ("
+                f"{_fmt_date_with_weekday(old_co)}"
+                ")."
+            ),
         }
 
     settings = await get_booking_settings(db)
@@ -132,7 +140,11 @@ async def propose_extension(
         "Automatic approval is enabled for same-room extensions; payment is required within "
         f"{settings['extension_payment_expiry_minutes']} minutes."
         if settings["auto_approve_extensions"] and current_room_free
-        else f"Requires manager approval. Once approved, payment link stays valid for {settings['extension_payment_expiry_minutes']} minutes."
+        else (
+            "Requires manager approval. Once approved, payment link stays valid for "
+            f"{settings['extension_payment_expiry_minutes']}"
+            " minutes."
+        )
     )
     if not current_room_free and alternatives:
         policy_text = (
@@ -162,7 +174,9 @@ async def propose_extension(
 
 async def _run_in_tx(db: TenantDatabase, fn: Any) -> Any:
     """Run fn(session) inside a MongoDB transaction, falling back on standalone."""
-    client = db._col.database.client if hasattr(db, "_col") else db["reservations"]._col.database.client
+    client = (
+        db._col.database.client if hasattr(db, "_col") else db["reservations"]._col.database.client
+    )
     try:
         async with client.start_session() as session:
             async with await session.start_transaction():
@@ -252,9 +266,19 @@ async def request_extension(
         f"Extend stay {card['extra_nights']} night(s) to {card['new_check_out_label']} "
         f"({card['price_snapshot']['currency']} {card['price_snapshot']['total']:.2f})"
     )
+    availability = (
+        "Yes" if card["room_available"]
+        else "No (alternatives: " + ", ".join(card["alternative_rooms"]) + ")"
+    )
     stay_summary = (
-        f"Room {card['room_number']} ({card['room_type']}) · Current check-out: {card['old_check_out_label']} · "
-        f"Room free: {'Yes' if card['room_available'] else 'No (alternatives: ' + ', '.join(card['alternative_rooms']) + ')'}"
+        "Room "
+        f"{card['room_number']}"
+        " ("
+        f"{card['room_type']}"
+        ") · Current check-out: "
+        f"{card['old_check_out_label']}"
+        " · Room free: "
+        f"{availability}"
     )
     approval = await create_approval_record(
         db,
@@ -318,7 +342,11 @@ async def request_extension(
     await _post_guest_chat_note(
         db,
         guest_id,
-        f"Your stay extension request to {card['new_check_out_label']} has been sent to the manager for approval.",
+        (
+            "Your stay extension request to "
+            f"{card['new_check_out_label']}"
+            " has been sent to the manager for approval."
+        ),
     )
     fresh = await db["stay_extensions"].find_one({"_id": res.inserted_id}) or ext_doc
     return _serialize_extension(fresh)
@@ -339,12 +367,16 @@ async def approve_extension_request(
     oid = parse_object_id(extension_id, "Extension")
     ext_doc = await db["stay_extensions"].find_one({"_id": oid})
     if ext_doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Extension request not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Extension request not found"
+        )
 
     if ext_doc["status"] in {"approved_awaiting_payment", "confirmed"}:
         return _serialize_extension(ext_doc)
 
-    chosen_room = target_room_number or ext_doc.get("assigned_room_number") or ext_doc["room_number"]
+    chosen_room = (
+        target_room_number or ext_doc.get("assigned_room_number") or ext_doc["room_number"]
+    )
     old_co = ext_doc["old_check_out"]
     new_co = ext_doc["new_check_out"]
 
@@ -371,13 +403,14 @@ async def approve_extension_request(
                 }
             },
         )
-        msg = (
-            f"Room {chosen_room} was booked while processing your extension. "
-            + (
-                f"Same-type rooms available for a room move (with manager approval): {', '.join(alternatives[:5])}."
-                if alternatives
-                else "No same-type rooms remain available for those dates."
+        msg = f"Room {chosen_room} was booked while processing your extension. " + (
+            (
+                "Same-type rooms available for a room move (with manager approval): "
+                f"{', '.join(alternatives[:5])}"
+                "."
             )
+            if alternatives
+            else "No same-type rooms remain available for those dates."
         )
         await _post_guest_chat_note(db, ext_doc["guest_id"], msg)
         fresh = await db["stay_extensions"].find_one({"_id": oid}) or ext_doc
@@ -421,14 +454,26 @@ async def approve_extension_request(
 
     new_co_label = _fmt_date_with_weekday(_to_date(new_co))
     chat_msg = (
-        f"Your stay extension to {new_co_label} is approved! "
-        f"Please complete payment of {pay_res['currency']} {pay_res['amount']} within {expiry_mins} minutes "
-        f"using this link: {pay_res['link_url']}"
+        "Your stay extension to "
+        f"{new_co_label}"
+        " is approved! Please complete payment of "
+        f"{pay_res['currency']}"
+        " "
+        f"{pay_res['amount']}"
+        " within "
+        f"{expiry_mins}"
+        " minutes using this link: "
+        f"{pay_res['link_url']}"
     )
     await _post_guest_chat_note(db, ext_doc["guest_id"], chat_msg)
 
     if ext_doc.get("guest_email"):
-        res_doc = await db["reservations"].find_one({"_id": parse_object_id(ext_doc["reservation_id"], "Res")}) or {}
+        res_doc = (
+            await db["reservations"].find_one(
+                {"_id": parse_object_id(ext_doc["reservation_id"], "Res")}
+            )
+            or {}
+        )
         lang = await _get_guest_lang(db, ext_doc["guest_id"], res_doc)
         await queue_simple_stay_email(
             db,
@@ -519,7 +564,9 @@ async def confirm_extension_from_payment(
         }
         if res_doc and res_doc.get("status") == "departing":
             res_updates["status"] = "in_house"
-        await db["reservations"].update_one({"_id": res_oid}, {"$set": res_updates}, session=session)
+        await db["reservations"].update_one(
+            {"_id": res_oid}, {"$set": res_updates}, session=session
+        )
 
         if ext_doc.get("booking_id"):
             b_oid = parse_object_id(ext_doc["booking_id"], "Booking")
@@ -566,12 +613,20 @@ async def confirm_extension_from_payment(
         task_id=str(oid),
         status_before=ext_doc.get("status"),
         status_after="confirmed",
-        note=f"Check-out moved to {_fmt_date_with_weekday(_to_date(new_co))} (room {assigned_room})",
+        note=(
+            f"Check-out moved to {_fmt_date_with_weekday(_to_date(new_co))} (room {assigned_room})"
+        ),
     )
     await _post_guest_chat_note(
         db,
         ext_doc["guest_id"],
-        f"Payment received! Your stay is now extended to {_fmt_date_with_weekday(_to_date(new_co))} in room {assigned_room}.",
+        (
+            "Payment received! Your stay is now extended to "
+            f"{_fmt_date_with_weekday(_to_date(new_co))}"
+            " in room "
+            f"{assigned_room}"
+            "."
+        ),
     )
 
 
@@ -591,7 +646,10 @@ async def expire_stale_extensions(db: TenantDatabase) -> int:
             count += 1
             if ext_doc.get("payment_id"):
                 await db["payments"].update_one(
-                    {"_id": parse_object_id(ext_doc["payment_id"], "Payment"), "status": {"$in": ["created", "pending"]}},
+                    {
+                        "_id": parse_object_id(ext_doc["payment_id"], "Payment"),
+                        "status": {"$in": ["created", "pending"]},
+                    },
                     {"$set": {"status": "expired", "updated_at": now}},
                 )
             await record_audit_event(
@@ -608,7 +666,10 @@ async def expire_stale_extensions(db: TenantDatabase) -> int:
             await _post_guest_chat_note(
                 db,
                 ext_doc["guest_id"],
-                "Your stay extension payment link has expired and the extra nights were released. You can submit a new request anytime.",
+                (
+                    "Your stay extension payment link has expired and the extra nights "
+                    "were released. You can submit a new request anytime."
+                ),
             )
     return count
 
@@ -643,7 +704,11 @@ async def propose_early_departure(
     if new_co >= old_co:
         return {
             "ok": False,
-            "error": f"Early departure date must be before your scheduled check-out ({_fmt_date_with_weekday(old_co)}).",
+            ("error"): (
+                "Early departure date must be before your scheduled check-out ("
+                f"{_fmt_date_with_weekday(old_co)}"
+                ")."
+            ),
         }
 
     unused_nights = (old_co - new_co).days
@@ -654,12 +719,18 @@ async def propose_early_departure(
     )
     unused_estimate = round(nightly_rate * unused_nights, 2)
     policy_text = (
-        f"Unused nights ({unused_nights}) are eligible for a refund request (subject to manager approval)."
+        (
+            "Unused nights ("
+            f"{unused_nights}"
+            ") are eligible for a refund request (subject to manager approval)."
+        )
         if refund_policy == "refund_on_request"
         else f"Per hotel policy, unused nights ({unused_nights}) are non-refundable."
     )
     if settings["early_departure_auto_refund"] and refund_policy == "refund_on_request":
-        policy_text = f"Unused nights ({unused_nights}) will be refunded automatically upon early departure."
+        policy_text = (
+            f"Unused nights ({unused_nights}) will be refunded automatically upon early departure."
+        )
 
     card = {
         "type": "early_departure_proposal",
@@ -691,7 +762,9 @@ async def confirm_early_departure(
     time_str: str | None = None,
     request_refund: bool = False,
 ) -> dict[str, Any]:
-    """Shorten the stay check_out, run checkout/turnover if today, and create refund approval if requested."""
+    """Shorten the stay check_out, run checkout/turnover if today, and create refund
+    approval if requested.
+    """
     prop = await propose_early_departure(
         db, hotel_doc, reservation, date_str=date_str, time_str=time_str
     )
@@ -768,7 +841,11 @@ async def confirm_early_departure(
 
     settings = await get_booking_settings(db)
     refund_approval_id = None
-    if request_refund and card["unused_nights"] > 0 and card["refund_policy"] == "refund_on_request":
+    if (
+        request_refund
+        and card["unused_nights"] > 0
+        and card["refund_policy"] == "refund_on_request"
+    ):
         if settings["early_departure_auto_refund"] and booking_doc:
             from app.payment_service import refund_booking_amount
 
@@ -776,7 +853,9 @@ async def confirm_early_departure(
                 db,
                 booking_doc,
                 amount=card["unused_estimate"],
-                reason=f"Auto-refund for {card['unused_nights']} unused night(s) on early departure",
+                reason=(
+                    f"Auto-refund for {card['unused_nights']} unused night(s) on early departure"
+                ),
                 actor_id="system",
                 actor_role="system",
             )
@@ -788,7 +867,15 @@ async def confirm_early_departure(
                 room=str(reservation.get("room_number") or ""),
                 tier="normal",
                 action_type="stay_modification",
-                summary=f"Early departure refund: {card['currency']} {card['unused_estimate']:.2f} ({card['unused_nights']} unused nights)",
+                summary=(
+                    "Early departure refund: "
+                    f"{card['currency']}"
+                    " "
+                    f"{card['unused_estimate']:.2f}"
+                    " ("
+                    f"{card['unused_nights']}"
+                    " unused nights)"
+                ),
                 triggering_rule="stay_modification",
                 proposed_by="guest",
                 details={
@@ -798,7 +885,14 @@ async def confirm_early_departure(
                     "unused_nights": card["unused_nights"],
                     "refund_amount": card["unused_estimate"],
                     "currency": card["currency"],
-                    "stay_summary": f"Room {card['room_number']} · Shortened {old_co_label} -> {card['new_check_out_label']}",
+                    ("stay_summary"): (
+                        "Room "
+                        f"{card['room_number']}"
+                        " · Shortened "
+                        f"{old_co_label}"
+                        " -> "
+                        f"{card['new_check_out_label']}"
+                    ),
                 },
             )
             refund_approval_id = approval["id"]
@@ -806,8 +900,18 @@ async def confirm_early_departure(
     await _post_guest_chat_note(
         db,
         guest_id,
-        f"Your check-out date has been updated to {card['new_check_out_label']} ({card['departure_time']})."
-        + (" A refund request has been sent to the manager for review." if refund_approval_id else ""),
+        (
+            "Your check-out date has been updated to "
+            f"{card['new_check_out_label']}"
+            " ("
+            f"{card['departure_time']}"
+            ")."
+        )
+        + (
+            " A refund request has been sent to the manager for review."
+            if refund_approval_id
+            else ""
+        ),
     )
 
     return {
@@ -827,8 +931,12 @@ def _serialize_extension(doc: dict[str, Any]) -> dict[str, Any]:
         "room_number": doc.get("room_number", ""),
         "assigned_room_number": doc.get("assigned_room_number", ""),
         "room_type": doc.get("room_type", ""),
-        "old_check_out": _to_date(doc["old_check_out"]).isoformat() if doc.get("old_check_out") else None,
-        "new_check_out": _to_date(doc["new_check_out"]).isoformat() if doc.get("new_check_out") else None,
+        "old_check_out": _to_date(doc["old_check_out"]).isoformat()
+        if doc.get("old_check_out")
+        else None,
+        "new_check_out": _to_date(doc["new_check_out"]).isoformat()
+        if doc.get("new_check_out")
+        else None,
         "extra_nights": doc.get("extra_nights", 0),
         "room_available": bool(doc.get("room_available", False)),
         "alternative_rooms": doc.get("alternative_rooms", []),

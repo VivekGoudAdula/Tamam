@@ -15,7 +15,6 @@ from app.db import db_manager
 from app.notifications import notify_staff
 from app.platform import list_active_hotels
 from app.staff_service import pick_available_staff, pick_ranked_staff_v2
-from app.tenant import TenantDatabase, current_hotel_id, tenant_db
 from app.task_service import (
     PRIORITY_ACK_MINUTES,
     PRIORITY_COMPLETE_MINUTES,
@@ -26,6 +25,7 @@ from app.task_service import (
     record_audit_event,
     trigger_guest_confirmation,
 )
+from app.tenant import TenantDatabase, current_hotel_id, tenant_db
 from app.translation import translate_task_instruction
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,12 @@ async def _get_guest_language(db: AsyncDatabase, guest_id: str | None) -> str | 
     if not guest_id:
         return None
     try:
-        user_doc = await db["users"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1})
+        stay = await db["reservations"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1})
+        if stay and stay.get("reply_language"):
+            return str(stay["reply_language"])
+        user_doc = await db["users"].find_one(
+            {"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1}
+        )
     except Exception:
         return None
     if not user_doc:
@@ -62,7 +67,9 @@ async def _get_guest_language(db: AsyncDatabase, guest_id: str | None) -> str | 
     if user_doc.get("reply_language"):
         return str(user_doc["reply_language"])
     guest_doc = await db["guests"].find_one({"email": user_doc.get("email")}, {"reply_language": 1})
-    return str(guest_doc["reply_language"]) if guest_doc and guest_doc.get("reply_language") else None
+    return (
+        str(guest_doc["reply_language"]) if guest_doc and guest_doc.get("reply_language") else None
+    )
 
 
 async def _pick_on_shift_staff(
@@ -143,6 +150,7 @@ def _format_ranking_note(staff_name: str, meta: dict[str, Any]) -> str:
         f"Auto-assigned to {staff_name} ("
         f"availability={meta['availability']}, "
         f"active_tasks={meta['active_tasks']}/{meta['capacity']}, "
+        f"language_match={meta['language_match']}, "
         f"idle={idle}, "
         f"priority={meta['priority']})"
     )
@@ -192,10 +200,8 @@ async def _notify_supervisor_urgent_busy(
 
 
 async def _process_open_tasks(db: AsyncDatabase, now: datetime, sla_scale: float) -> None:
-    """Rule 1 (v2): Assign available staff ranked by load & idle; queue if none; escalate past SLA."""
-    cursor = db["tasks"].find(
-        {"status": {"$in": ["open", "queued"]}, "assigned_to": None, "escalated": {"$ne": True}}
-    )
+    "Rule 1 (v2): Assign available staff ranked by load & idle; queue if none; escalate past SLA."
+    cursor = db["tasks"].find({"status": {"$in": ["open", "queued"]}, "assigned_to": None})
     async for task_doc in cursor:
         task_id = str(task_doc["_id"])
         pref_lang = await _get_guest_language(db, task_doc.get("guest_id"))
@@ -224,7 +230,11 @@ async def _process_open_tasks(db: AsyncDatabase, now: datetime, sla_scale: float
                         task_id=task_id,
                         status_before="open",
                         status_after="queued",
-                        note=f"Queued: no available staff in {task_doc['department']} (off-shift or at capacity)",
+                        note=(
+                            "Queued: no available staff in "
+                            f"{task_doc['department']}"
+                            " (off-shift or at capacity)"
+                        ),
                     )
             else:
                 ack_due = _ensure_utc(task_doc.get("ack_due_at"))
@@ -316,7 +326,10 @@ async def _process_assigned_tasks(db: AsyncDatabase, now: datetime, sla_scale: f
                     task_id=task_id,
                     status_before="assigned",
                     status_after="assigned",
-                    note=f"Ack deadline reached; reminder #1 sent to {task_doc.get('assigned_to_name')}",
+                    note=(
+                        "Ack deadline reached; reminder #1 sent to "
+                        f"{task_doc.get('assigned_to_name')}"
+                    ),
                 )
                 await notify_staff(
                     db,
@@ -407,9 +420,17 @@ async def _process_assigned_tasks(db: AsyncDatabase, now: datetime, sla_scale: f
                     status_before="assigned",
                     status_after="assigned",
                     note=(
-                        f"Reassigned from {task_doc.get('assigned_to_name')} to {next_staff['name']} "
-                        f"(ack SLA + 50% exceeded; availability={meta['availability']}, "
-                        f"active_tasks={meta['active_tasks']}/{meta['capacity']})"
+                        "Reassigned from "
+                        f"{task_doc.get('assigned_to_name')}"
+                        " to "
+                        f"{next_staff['name']}"
+                        " (ack SLA + 50% exceeded; availability="
+                        f"{meta['availability']}"
+                        ", active_tasks="
+                        f"{meta['active_tasks']}"
+                        "/"
+                        f"{meta['capacity']}"
+                        ")"
                     ),
                 )
                 await notify_staff(
@@ -436,8 +457,15 @@ async def _process_acknowledged_tasks(db: AsyncDatabase, now: datetime, sla_scal
 
         if not task_doc.get("complete_reminded") and now >= complete_due:
             updated = await db["tasks"].find_one_and_update(
-                {"_id": task_doc["_id"], "status": "acknowledged", "complete_reminded": {"$ne": True}},
-                {"$set": {"complete_reminded": True, "sla_flagged": True}, "$inc": {"reminders": 1}},
+                {
+                    "_id": task_doc["_id"],
+                    "status": "acknowledged",
+                    "complete_reminded": {"$ne": True},
+                },
+                {
+                    "$set": {"complete_reminded": True, "sla_flagged": True},
+                    "$inc": {"reminders": 1},
+                },
                 return_document=ReturnDocument.AFTER,
             )
             if updated is not None:
@@ -450,7 +478,11 @@ async def _process_acknowledged_tasks(db: AsyncDatabase, now: datetime, sla_scal
                     task_id=task_id,
                     status_before="acknowledged",
                     status_after="acknowledged",
-                    note=f"Completion deadline reached; reminder sent to {task_doc.get('assigned_to_name')} (SLA flagged)",
+                    note=(
+                        "Completion deadline reached; reminder sent to "
+                        f"{task_doc.get('assigned_to_name')}"
+                        " (SLA flagged)"
+                    ),
                 )
                 await notify_staff(
                     db,
@@ -482,7 +514,10 @@ async def _process_simulated_staff(db: AsyncDatabase, now: datetime, sla_scale: 
         return
 
     task_cursor = db["tasks"].find(
-        {"assigned_to": {"$in": list(sim_map.keys())}, "status": {"$in": ["assigned", "acknowledged"]}}
+        {
+            "assigned_to": {"$in": list(sim_map.keys())},
+            "status": {"$in": ["assigned", "acknowledged"]},
+        }
     )
     async for task_doc in task_cursor:
         staff_doc = sim_map.get(task_doc.get("assigned_to") or "")
@@ -496,11 +531,15 @@ async def _process_simulated_staff(db: AsyncDatabase, now: datetime, sla_scale: 
             continue
 
         if task_doc["status"] == "assigned":
-            assigned_at = _ensure_utc(task_doc.get("assigned_at")) or _ensure_utc(task_doc["created_at"])
+            assigned_at = _ensure_utc(task_doc.get("assigned_at")) or _ensure_utc(
+                task_doc["created_at"]
+            )
             if assigned_at is None:
                 continue
 
-            if behavior == "false_completion" and now >= assigned_at + timedelta(seconds=3 * sla_scale):
+            if behavior == "false_completion" and now >= assigned_at + timedelta(
+                seconds=3 * sla_scale
+            ):
                 updated = await db["tasks"].find_one_and_update(
                     {"_id": task_doc["_id"], "status": "assigned"},
                     {
@@ -525,7 +564,9 @@ async def _process_simulated_staff(db: AsyncDatabase, now: datetime, sla_scale: 
                         note=f"Simulated false_completion by {staff_doc['name']}",
                     )
                     await trigger_guest_confirmation(db, updated, now, sla_scale)
-            elif behavior in {"normal", "stuck"} and now >= assigned_at + timedelta(seconds=20 * sla_scale):
+            elif behavior in {"normal", "stuck"} and now >= assigned_at + timedelta(
+                seconds=20 * sla_scale
+            ):
                 complete_due = compute_complete_due_at(now, task_doc["priority"], sla_scale)
                 updated = await db["tasks"].find_one_and_update(
                     {"_id": task_doc["_id"], "status": "assigned"},
@@ -689,7 +730,14 @@ async def recovery_worker_loop() -> None:
                             await regenerate_all_restaurant_slots(hdb, days=14)
                             _last_slot_regen_date[hid] = today_key
                     except (AutoReconnect, ServerSelectionTimeoutError) as exc:
-                        logger.warning("Recovery worker skipped tick for hotel %s (transient MongoDB reconnect: %s)", hid, exc)
+                        logger.warning(
+                            (
+                                "Recovery worker skipped tick for hotel %s (transient "
+                                "MongoDB reconnect: %s)"
+                            ),
+                            hid,
+                            exc,
+                        )
                     except Exception:
                         logger.exception("Recovery worker tick failed for hotel %s", hid)
                     finally:

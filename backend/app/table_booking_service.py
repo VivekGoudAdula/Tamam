@@ -106,7 +106,7 @@ def _normalize_restaurant_name(value: str) -> str:
 
 
 async def _resolve_restaurant_candidates(db: TenantDatabase, query: str) -> list[dict[str, Any]]:
-    """Resolve matching restaurant documents by id, slug, exact normalized name, or partial match."""
+    "Resolve matching restaurant documents by id, slug, exact normalized name, or partial match."
     q = query.strip()
     if not q:
         return []
@@ -133,7 +133,11 @@ async def _resolve_restaurant_candidates(db: TenantDatabase, query: str) -> list
         name_norm = _normalize_restaurant_name(str(item.get("name") or ""))
         if not name_norm:
             continue
-        if q_norm in name_norm or name_norm in q_norm or (q_words and q_words.issubset(set(name_norm.split()))):
+        if (
+            q_norm in name_norm
+            or name_norm in q_norm
+            or (q_words and q_words.issubset(set(name_norm.split())))
+        ):
             partial_matches.append(item)
     return partial_matches
 
@@ -173,9 +177,7 @@ async def _release_slot_seats(
 async def expire_stale_table_requests(db: TenantDatabase) -> int:
     """Release seats for pending approval table requests whose timeout has elapsed."""
     now = datetime.now(UTC)
-    cursor = db["table_bookings"].find(
-        {"status": "requested", "request_expires_at": {"$lte": now}}
-    )
+    cursor = db["table_bookings"].find({"status": "requested", "request_expires_at": {"$lte": now}})
     expired_count = 0
     async for doc in cursor:
         res = await db["table_bookings"].update_one(
@@ -208,7 +210,17 @@ async def expire_stale_table_requests(db: TenantDatabase) -> int:
                 task_id=str(doc["_id"]),
                 status_before="requested",
                 status_after="cancelled",
-                note=f"Table {doc.get('code')} ({doc.get('restaurant_name')}) {doc.get('date')} {doc.get('time')} expired",
+                note=(
+                    "Table "
+                    f"{doc.get('code')}"
+                    " ("
+                    f"{doc.get('restaurant_name')}"
+                    ") "
+                    f"{doc.get('date')}"
+                    " "
+                    f"{doc.get('time')}"
+                    " expired"
+                ),
             )
     return expired_count
 
@@ -265,7 +277,9 @@ async def search_tables(
     restaurant_query: str | None = None,
     time_str: str | None = None,
 ) -> dict[str, Any]:
-    """Search available dining slots for a date and party size, returning real alternatives if full/closed."""
+    """Search available dining slots for a date and party size, returning real
+    alternatives if full/closed.
+    """
     await expire_stale_table_requests(db)
     try:
         target_date = date.fromisoformat(date_str.strip())
@@ -313,12 +327,20 @@ async def search_tables(
                 "date": target_date.isoformat(),
                 "weekday": target_date.strftime("%A"),
                 "party_size": party_size,
-                "error": f"Multiple restaurants match '{restaurant_query}': {', '.join(names)}. Please ask which one.",
+                ("error"): (
+                    "Multiple restaurants match '"
+                    f"{restaurant_query}"
+                    "': "
+                    f"{', '.join(names)}"
+                    ". Please ask which one."
+                ),
                 "restaurants": [],
                 "alternatives": {
                     "nearby_times": [],
                     "other_outlets": names,
-                    "in_room_dining": [r.get("name") for r in all_restaurants if r.get("in_room_dining")],
+                    "in_room_dining": [
+                        r.get("name") for r in all_restaurants if r.get("in_room_dining")
+                    ],
                 },
             }
         if not candidates:
@@ -331,7 +353,9 @@ async def search_tables(
                 "alternatives": {
                     "nearby_times": [],
                     "other_outlets": [r.get("name") for r in all_restaurants],
-                    "in_room_dining": [r.get("name") for r in all_restaurants if r.get("in_room_dining")],
+                    "in_room_dining": [
+                        r.get("name") for r in all_restaurants if r.get("in_room_dining")
+                    ],
                 },
             }
         selected_restaurants = [candidates[0]]
@@ -355,7 +379,11 @@ async def search_tables(
         available_slots: list[dict[str, Any]] = []
         requested_slot_issue: str | None = None
         if not is_closed and not too_large:
-            cursor = db["slots"].find({"restaurant_id": rid, "date": target_date.isoformat()}).sort("time", 1)
+            cursor = (
+                db["slots"]
+                .find({"restaurant_id": rid, "date": target_date.isoformat()})
+                .sort("time", 1)
+            )
             min_allowed_dt = now_local + timedelta(hours=rules["min_lead_hours"])
             async for slot in cursor:
                 t_val = str(slot.get("time") or "")
@@ -376,7 +404,9 @@ async def search_tables(
                     elif slot_local < now_local:
                         requested_slot_issue = "in_the_past"
                     elif is_past_or_soon:
-                        requested_slot_issue = f"requires at least {rules['min_lead_hours']}h advance notice"
+                        requested_slot_issue = (
+                            f"requires at least {rules['min_lead_hours']}h advance notice"
+                        )
                     elif seats_left < party_size:
                         requested_slot_issue = "full"
 
@@ -488,12 +518,22 @@ async def propose_table(
         }
     rest_list = search_res.get("restaurants") or []
     if not rest_list:
-        return {"ok": False, "error": "Restaurant not found.", "alternatives": search_res.get("alternatives", {})}
+        return {
+            "ok": False,
+            "error": "Restaurant not found.",
+            "alternatives": search_res.get("alternatives", {}),
+        }
     rest = rest_list[0]
     if rest.get("closed") or rest.get("too_large"):
-        return {"ok": False, "error": rest.get("reason") or "Unavailable", "alternatives": search_res.get("alternatives", {})}
+        return {
+            "ok": False,
+            "error": rest.get("reason") or "Unavailable",
+            "alternatives": search_res.get("alternatives", {}),
+        }
 
-    exact = next((s for s in rest.get("available_slots", []) if s["time"] == time_str.strip()), None)
+    exact = next(
+        (s for s in rest.get("available_slots", []) if s["time"] == time_str.strip()), None
+    )
     if not exact:
         return {
             "ok": False,
@@ -538,32 +578,208 @@ async def _dispatch_in_stay_table_message(
     lang = language if language in {"en", "ar", "hi", "ru"} else "en"
     if status_val == "confirmed":
         msgs = {
-            "en": f"Your table at {restaurant_name} for {party_size} guests on {date_str} at {time_str} is confirmed (Code: {code}).",
-            "ar": f"تم تأكيد طاولتك في {restaurant_name} لـ {party_size} ضيوف بتاريخ {date_str} الساعة {time_str} (الرمز: {code}).",
-            "hi": f"{restaurant_name} में {date_str} को {time_str} बजे {party_size} मेहमानों के लिए आपकी टेबल कन्फर्म हो गई है (कोड: {code})।",
-            "ru": f"Ваш столик в {restaurant_name} на {party_size} гостей {date_str} в {time_str} подтверждён (код: {code}).",
+            ("en"): (
+                "Your table at "
+                f"{restaurant_name}"
+                " for "
+                f"{party_size}"
+                " guests on "
+                f"{date_str}"
+                " at "
+                f"{time_str}"
+                " is confirmed (Code: "
+                f"{code}"
+                ")."
+            ),
+            ("ar"): (
+                "تم تأكيد طاولتك في "
+                f"{restaurant_name}"
+                " لـ "
+                f"{party_size}"
+                " ضيوف بتاريخ "
+                f"{date_str}"
+                " الساعة "
+                f"{time_str}"
+                " (الرمز: "
+                f"{code}"
+                ")."
+            ),
+            ("hi"): (
+                f"{restaurant_name}"
+                " में "
+                f"{date_str}"
+                " को "
+                f"{time_str}"
+                " बजे "
+                f"{party_size}"
+                " मेहमानों के लिए आपकी टेबल कन्फर्म हो गई है (कोड: "
+                f"{code}"
+                ")।"
+            ),
+            ("ru"): (
+                "Ваш столик в "
+                f"{restaurant_name}"
+                " на "
+                f"{party_size}"
+                " гостей "
+                f"{date_str}"
+                " в "
+                f"{time_str}"
+                " подтверждён (код: "
+                f"{code}"
+                ")."
+            ),
         }
     elif status_val == "requested":
         msgs = {
-            "en": f"Your table request at {restaurant_name} for {party_size} guests on {date_str} at {time_str} has been received (Code: {code}). The restaurant will confirm shortly.",
-            "ar": f"تم استلام طلب طاولتك في {restaurant_name} لـ {party_size} ضيوف بتاريخ {date_str} الساعة {time_str} (الرمز: {code}). سيؤكد المطعم قريباً.",
-            "hi": f"{restaurant_name} में {date_str} को {time_str} बजे {party_size} मेहमानों के लिए आपका टेबल अनुरोध प्राप्त हो गया है (कोड: {code})। रेस्तरां जल्द ही कन्फर्म करेगा।",
-            "ru": f"Ваш запрос на столик в {restaurant_name} на {party_size} гостей {date_str} в {time_str} получен (код: {code}). Ресторан скоро подтвердит.",
+            ("en"): (
+                "Your table request at "
+                f"{restaurant_name}"
+                " for "
+                f"{party_size}"
+                " guests on "
+                f"{date_str}"
+                " at "
+                f"{time_str}"
+                " has been received (Code: "
+                f"{code}"
+                "). The restaurant will confirm shortly."
+            ),
+            ("ar"): (
+                "تم استلام طلب طاولتك في "
+                f"{restaurant_name}"
+                " لـ "
+                f"{party_size}"
+                " ضيوف بتاريخ "
+                f"{date_str}"
+                " الساعة "
+                f"{time_str}"
+                " (الرمز: "
+                f"{code}"
+                "). سيؤكد المطعم قريباً."
+            ),
+            ("hi"): (
+                f"{restaurant_name}"
+                " में "
+                f"{date_str}"
+                " को "
+                f"{time_str}"
+                " बजे "
+                f"{party_size}"
+                " मेहमानों के लिए आपका टेबल अनुरोध प्राप्त हो गया है (कोड: "
+                f"{code}"
+                ")। रेस्तरां जल्द ही कन्फर्म करेगा।"
+            ),
+            ("ru"): (
+                "Ваш запрос на столик в "
+                f"{restaurant_name}"
+                " на "
+                f"{party_size}"
+                " гостей "
+                f"{date_str}"
+                " в "
+                f"{time_str}"
+                " получен (код: "
+                f"{code}"
+                "). Ресторан скоро подтвердит."
+            ),
         }
     elif status_val == "declined":
         reason_part = f" Reason: {decline_reason}" if decline_reason else ""
         msgs = {
-            "en": f"Your table request at {restaurant_name} ({code}) for {date_str} at {time_str} was declined.{reason_part}",
-            "ar": f"تم رفض طلب طاولتك في {restaurant_name} ({code}) بتاريخ {date_str} الساعة {time_str}.{reason_part}",
-            "hi": f"{restaurant_name} ({code}) में {date_str} को {time_str} बजे आपका टेबल अनुरोध अस्वीकार कर दिया गया।{reason_part}",
-            "ru": f"Ваш запрос на столик в {restaurant_name} ({code}) на {date_str} в {time_str} был отклонён.{reason_part}",
+            ("en"): (
+                "Your table request at "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") for "
+                f"{date_str}"
+                " at "
+                f"{time_str}"
+                " was declined."
+                f"{reason_part}"
+            ),
+            ("ar"): (
+                "تم رفض طلب طاولتك في "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") بتاريخ "
+                f"{date_str}"
+                " الساعة "
+                f"{time_str}"
+                "."
+                f"{reason_part}"
+            ),
+            ("hi"): (
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") में "
+                f"{date_str}"
+                " को "
+                f"{time_str}"
+                " बजे आपका टेबल अनुरोध अस्वीकार कर दिया गया।"
+                f"{reason_part}"
+            ),
+            ("ru"): (
+                "Ваш запрос на столик в "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") на "
+                f"{date_str}"
+                " в "
+                f"{time_str}"
+                " был отклонён."
+                f"{reason_part}"
+            ),
         }
     else:
         msgs = {
-            "en": f"Your table booking at {restaurant_name} ({code}) for {date_str} at {time_str} has been cancelled.",
-            "ar": f"تم إلغاء حجز طاولتك في {restaurant_name} ({code}) بتاريخ {date_str} الساعة {time_str}.",
-            "hi": f"{restaurant_name} ({code}) में {date_str} को {time_str} बजे आपकी टेबल बुकिंग रद्द कर दी गई है।",
-            "ru": f"Ваше бронирование столика в {restaurant_name} ({code}) на {date_str} в {time_str} отменено.",
+            ("en"): (
+                "Your table booking at "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") for "
+                f"{date_str}"
+                " at "
+                f"{time_str}"
+                " has been cancelled."
+            ),
+            ("ar"): (
+                "تم إلغاء حجز طاولتك في "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") بتاريخ "
+                f"{date_str}"
+                " الساعة "
+                f"{time_str}"
+                "."
+            ),
+            ("hi"): (
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") में "
+                f"{date_str}"
+                " को "
+                f"{time_str}"
+                " बजे आपकी टेबल बुकिंग रद्द कर दी गई है।"
+            ),
+            ("ru"): (
+                "Ваше бронирование столика в "
+                f"{restaurant_name}"
+                " ("
+                f"{code}"
+                ") на "
+                f"{date_str}"
+                " в "
+                f"{time_str}"
+                " отменено."
+            ),
         }
 
     await db["chat_messages"].insert_one(
@@ -606,7 +822,9 @@ async def create_table_booking(
         if ip_address:
             check_rate_limit(f"tbl_ip:{ip_address}", limit=10, window_seconds=3600)
         if guest_email:
-            check_rate_limit(f"tbl_email:{guest_email.strip().lower()}", limit=5, window_seconds=3600)
+            check_rate_limit(
+                f"tbl_email:{guest_email.strip().lower()}", limit=5, window_seconds=3600
+            )
 
     rest = await _resolve_restaurant(db, restaurant_id)
     if not rest:
@@ -625,7 +843,9 @@ async def create_table_booking(
     slot_local, slot_utc = _slot_datetimes(date_str, time_str, tz)
     if not bypass_lead_time:
         if slot_local < now_local:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot book a time in the past.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot book a time in the past."
+            )
         if slot_local < now_local + timedelta(hours=rules["min_lead_hours"]):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -636,7 +856,9 @@ async def create_table_booking(
     wk_key = WEEKDAY_KEYS[slot_local.weekday()]
     day_hours = (rest.get("opening_hours") or {}).get(wk_key) or {}
     if day_hours.get("closed"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Restaurant is closed on that day.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Restaurant is closed on that day."
+        )
 
     # One active booking per guest per 2-hour time window
     if source not in {"manager", "phone", "walk_in"}:
@@ -656,10 +878,16 @@ async def create_table_booking(
         if existing_dup:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"You already have an active table booking ({existing_dup.get('code')}) near this time.",
+                detail=(
+                    "You already have an active table booking ("
+                    f"{existing_dup.get('code')}"
+                    ") near this time."
+                ),
             )
 
-    approval_needed = False if source in {"manager", "phone", "walk_in"} else _needs_approval(rules, party_size)
+    approval_needed = (
+        False if source in {"manager", "phone", "walk_in"} else _needs_approval(rules, party_size)
+    )
     booking_status = "requested" if approval_needed else "confirmed"
     now_utc = datetime.now(UTC)
     request_expires_at = (
@@ -700,7 +928,9 @@ async def create_table_booking(
         "updated_at": now_utc,
     }
 
-    client = db._col_raw.database.client if hasattr(db, "_col_raw") else db["slots"]._col.database.client
+    client = (
+        db._col_raw.database.client if hasattr(db, "_col_raw") else db["slots"]._col.database.client
+    )
 
     async def _run_reserve_tx(session: Any = None) -> None:
         updated_slot = await db["slots"].find_one_and_update(
@@ -742,7 +972,21 @@ async def create_table_booking(
         task_id=str(doc["_id"]),
         status_before=None,
         status_after=booking_status,
-        note=f"Table {code} at {rest.get('name')} ({date_str.strip()} {time_str.strip()}, party {party_size}, source {source})"
+        note=(
+            "Table "
+            f"{code}"
+            " at "
+            f"{rest.get('name')}"
+            " ("
+            f"{date_str.strip()}"
+            " "
+            f"{time_str.strip()}"
+            ", party "
+            f"{party_size}"
+            ", source "
+            f"{source}"
+            ")"
+        )
         + (f" for {mask_email(guest_email)}" if guest_email else ""),
     )
 
@@ -765,7 +1009,18 @@ async def create_table_booking(
                 guest_id=guest_id,
                 guest_name=guest_name.strip(),
                 department="fnb",
-                description=f"Special request for table {code} at {rest.get('name', '')} ({date_str} {time_str}): {notes.strip()}",
+                description=(
+                    "Special request for table "
+                    f"{code}"
+                    " at "
+                    f"{rest.get('name', '')}"
+                    " ("
+                    f"{date_str}"
+                    " "
+                    f"{time_str}"
+                    "): "
+                    f"{notes.strip()}"
+                ),
                 priority="normal",
                 language=doc["guest_language"],
                 source_message=notes.strip(),
@@ -799,20 +1054,28 @@ async def _find_table_booking_by_token(
     token_hash = _hash_token(raw_token.strip())
     doc = await raw_db["table_bookings"].find_one({"token_hash": token_hash})
     if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
     hid = str(doc["hotel_id"])
     hotel_doc = await raw_db["hotels"].find_one({"_id": parse_object_id(hid), "status": "active"})
     if not hotel_doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
     from app.platform import resolve_hotel_modules
 
     if not resolve_hotel_modules(hotel_doc)["tables"]:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
     tdb = tenant_db(raw_db, hid)
     await expire_stale_table_requests(tdb)
     fresh = await tdb["table_bookings"].find_one({"_id": doc["_id"]})
     if not fresh:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
     return tdb, hotel_doc, fresh
 
 
@@ -855,10 +1118,16 @@ async def cancel_public_table_booking(
     if isinstance(slot_start, datetime) and slot_start.tzinfo is None:
         slot_start = slot_start.replace(tzinfo=UTC)
     cutoff_hours = int(doc.get("cancel_cutoff_hours", 2))
-    if isinstance(slot_start, datetime) and datetime.now(UTC) > (slot_start - timedelta(hours=cutoff_hours)):
+    if isinstance(slot_start, datetime) and datetime.now(UTC) > (
+        slot_start - timedelta(hours=cutoff_hours)
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Online cancellation closes {cutoff_hours} hours before the reservation. Please contact the restaurant.",
+            detail=(
+                "Online cancellation closes "
+                f"{cutoff_hours}"
+                " hours before the reservation. Please contact the restaurant."
+            ),
         )
 
     now = datetime.now(UTC)
@@ -898,7 +1167,11 @@ async def cancel_public_table_booking(
             base_url = get_settings().app_base_url.strip().rstrip("/") or "http://localhost:5173"
             await queue_table_booking_email(
                 tdb,
-                table_booking={**doc, "status": "cancelled", "cancel_reason": reason.strip() or "Cancelled by guest"},
+                table_booking={
+                    **doc,
+                    "status": "cancelled",
+                    "cancel_reason": reason.strip() or "Cancelled by guest",
+                },
                 hotel_doc=hotel_doc,
                 email_type="table_cancelled",
                 manage_url=f"{base_url}/t/{raw_token.strip()}",
@@ -916,7 +1189,11 @@ async def list_manager_table_bookings(
 ) -> dict[str, Any]:
     """Return table bookings and per-restaurant slot timelines for the manager portal."""
     await expire_stale_table_requests(db)
-    target_date = date_str.strip() if date_str and date_str.strip() else _hotel_now(hotel_doc).date().isoformat()
+    target_date = (
+        date_str.strip()
+        if date_str and date_str.strip()
+        else _hotel_now(hotel_doc).date().isoformat()
+    )
     filt: dict[str, Any] = {"date": target_date}
     if restaurant_id and restaurant_id.strip():
         filt["restaurant_id"] = restaurant_id.strip()
@@ -928,7 +1205,11 @@ async def list_manager_table_bookings(
         async for doc in db["table_bookings"].find(filt).sort([("time", 1), ("created_at", -1)])
     ]
 
-    rest_filt = {"_id": parse_object_id(restaurant_id.strip())} if (restaurant_id and restaurant_id.strip()) else {}
+    rest_filt = (
+        {"_id": parse_object_id(restaurant_id.strip())}
+        if (restaurant_id and restaurant_id.strip())
+        else {}
+    )
     restaurants = [r async for r in db["restaurants"].find(rest_filt).sort("name", 1)]
     timelines: list[dict[str, Any]] = []
     for rest in restaurants:
@@ -939,10 +1220,14 @@ async def list_manager_table_bookings(
                 "time": s.get("time", ""),
                 "seats_total": int(s.get("seats_total") or 0),
                 "seats_booked": int(s.get("seats_booked") or 0),
-                "seats_left": max(0, int(s.get("seats_total") or 0) - int(s.get("seats_booked") or 0)),
+                "seats_left": max(
+                    0, int(s.get("seats_total") or 0) - int(s.get("seats_booked") or 0)
+                ),
                 "blocked": bool(s.get("blocked", False)),
             }
-            async for s in db["slots"].find({"restaurant_id": rid, "date": target_date}).sort("time", 1)
+            async for s in db["slots"]
+            .find({"restaurant_id": rid, "date": target_date})
+            .sort("time", 1)
         ]
         timelines.append(
             {
@@ -974,7 +1259,9 @@ async def manager_table_booking_action(
     oid = parse_object_id(booking_id)
     doc = await db["table_bookings"].find_one({"_id": oid})
     if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
 
     cur_status = str(doc.get("status") or "")
     now = datetime.now(UTC)
@@ -984,35 +1271,54 @@ async def manager_table_booking_action(
 
     if action == "confirm":
         if cur_status != "requested":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only requested bookings can be confirmed.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only requested bookings can be confirmed.",
+            )
         updates["status"] = "confirmed"
         updates["request_expires_at"] = None
         notify_status = "confirmed"
     elif action == "decline":
         if cur_status != "requested":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only requested bookings can be declined.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only requested bookings can be declined.",
+            )
         if len(reason.strip()) < 2:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A decline reason is required.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="A decline reason is required."
+            )
         updates["status"] = "declined"
         updates["decline_reason"] = reason.strip()
         release_seats = True
         notify_status = "declined"
     elif action == "seat":
         if cur_status != "confirmed":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only confirmed bookings can be seated.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only confirmed bookings can be seated.",
+            )
         updates["status"] = "seated"
     elif action == "complete":
         if cur_status not in {"confirmed", "seated"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking must be confirmed or seated.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Booking must be confirmed or seated.",
+            )
         updates["status"] = "completed"
     elif action == "no_show":
         if cur_status not in {"confirmed", "seated"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking must be confirmed or seated.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Booking must be confirmed or seated.",
+            )
         updates["status"] = "no_show"
         release_seats = True
     elif action == "cancel":
         if cur_status not in {"requested", "confirmed", "seated"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Booking cannot be cancelled.")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Booking cannot be cancelled."
+            )
         updates["status"] = "cancelled"
         updates["cancel_reason"] = reason.strip() or "Cancelled by restaurant"
         updates["cancelled_at"] = now
@@ -1090,14 +1396,24 @@ async def manager_move_table_booking(
     oid = parse_object_id(booking_id)
     doc = await db["table_bookings"].find_one({"_id": oid})
     if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Table booking not found."
+        )
     if doc.get("status") not in ACTIVE_TABLE_STATUSES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only active bookings can be moved.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Only active bookings can be moved."
+        )
 
-    target_rid = new_restaurant_id.strip() if new_restaurant_id and new_restaurant_id.strip() else str(doc["restaurant_id"])
+    target_rid = (
+        new_restaurant_id.strip()
+        if new_restaurant_id and new_restaurant_id.strip()
+        else str(doc["restaurant_id"])
+    )
     rest = await _resolve_restaurant(db, target_rid)
     if not rest:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target restaurant not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Target restaurant not found."
+        )
 
     party_size = int(doc.get("party_size") or 1)
     updated_slot = await db["slots"].find_one_and_update(
@@ -1112,7 +1428,10 @@ async def manager_move_table_booking(
         return_document=ReturnDocument.AFTER,
     )
     if not updated_slot:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot does not have enough available seats.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Target slot does not have enough available seats.",
+        )
 
     await _release_slot_seats(
         db,
@@ -1145,7 +1464,18 @@ async def manager_move_table_booking(
         task_id=str(oid),
         status_before=str(doc.get("status") or "confirmed"),
         status_after=str(doc.get("status") or "confirmed"),
-        note=f"Table {doc.get('code')} moved from {doc.get('date')} {doc.get('time')} to {new_date.strip()} {new_time.strip()}",
+        note=(
+            "Table "
+            f"{doc.get('code')}"
+            " moved from "
+            f"{doc.get('date')}"
+            " "
+            f"{doc.get('time')}"
+            " to "
+            f"{new_date.strip()}"
+            " "
+            f"{new_time.strip()}"
+        ),
     )
     fresh = await db["table_bookings"].find_one({"_id": oid})
     return serialize_table_booking(fresh or doc, mask_contact=True)

@@ -5,32 +5,47 @@ from typing import Any
 
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.staff_service import is_staff_scheduled_now
+from app.table_booking_service import _hotel_tz
 from app.task_service import serialize_audit, serialize_task
-
-DUBAI_TZ_OFFSET = timedelta(hours=4)
 
 METRIC_DEFINITIONS: dict[str, str] = {
     "requests.total": "Total tasks created in the selected time range.",
-    "requests.open_now": "Tasks currently in open, assigned, or acknowledged status.",
+    "requests.open_now": "Tasks currently in open, queued, assigned, or acknowledged status.",
     "requests.completed": "Tasks created in the range that have reached completed status.",
     "response.created_to_assigned": "Minutes from task creation to first assignment.",
     "response.assigned_to_acknowledged": "Minutes from assignment to staff acknowledgement.",
     "response.acknowledged_to_completed": "Minutes from staff acknowledgement to completion.",
     "response.created_to_completed": "Total minutes from task creation to completion.",
-    "sla.breaches": "Tasks in range where an acknowledgement or completion deadline passed before the step finished.",
+    ("sla.breaches"): (
+        "Tasks in range where an acknowledgement or completion deadline passed before the "
+        "step finished."
+    ),
     "sla.breach_rate": "Percentage of tasks in range that experienced an SLA breach.",
-    "sla.ack_on_time_pct": "Percentage of acknowledged tasks in range acknowledged at or before ack_due_at.",
-    "sla.complete_on_time_pct": "Percentage of completed tasks in range completed at or before complete_due_at.",
+    ("sla.ack_on_time_pct"): (
+        "Percentage of acknowledged tasks in range acknowledged at or before ack_due_at."
+    ),
+    ("sla.complete_on_time_pct"): (
+        "Percentage of completed tasks in range completed at or before complete_due_at."
+    ),
     "recovery.reminders": "Total SLA reminders sent on tasks in range.",
     "recovery.reassignments": "Total automatic reassignments triggered on tasks in range.",
     "recovery.escalations": "Tasks in range escalated to the duty manager.",
-    "recovery.recovered_without_manager": "Tasks in range that breached/needed recovery but completed without manager escalation.",
-    "recovery.reopened_pct": "Percentage of completed/reopened tasks in range reopened by the guest.",
+    ("recovery.recovered_without_manager"): (
+        "Tasks in range that breached/needed recovery but completed without manager escalation."
+    ),
+    ("recovery.reopened_pct"): (
+        "Percentage of completed/reopened tasks in range reopened by the guest."
+    ),
     "verification.verified": "Tasks in range confirmed resolved by the guest.",
-    "verification.unconfirmed": "Tasks in range whose confirmation window expired without a guest reply.",
+    ("verification.unconfirmed"): (
+        "Tasks in range whose confirmation window expired without a guest reply."
+    ),
     "verification.reopened": "Tasks in range currently reopened by the guest.",
     "verification.pending": "Completed tasks in range awaiting guest confirmation.",
-    "verification.verified_pct": "Percentage of verification-tracked tasks in range confirmed by the guest.",
+    ("verification.verified_pct"): (
+        "Percentage of verification-tracked tasks in range confirmed by the guest."
+    ),
     "agent.tasks_created": "Tasks in range created by Tamam Agent v1.",
     "agent.approvals_requested": "Manager approval requests created in range.",
     "agent.approvals_approved": "Approval requests in range approved by a manager.",
@@ -38,17 +53,20 @@ METRIC_DEFINITIONS: dict[str, str] = {
     "agent.emergencies_escalated": "Emergency escalations triggered in range.",
     "agent.injections_blocked": "Prompt-injection attempts blocked in range.",
     "agent.fallbacks_used": "Agent runs in range that used the safety fallback.",
-    "agent.median_latency_ms": "Median end-to-end latency in milliseconds across agent runs in range.",
-    "agent.translation_approval_pct": "Percentage of reviewed translations in range rated thumbs-up.",
+    ("agent.median_latency_ms"): (
+        "Median end-to-end latency in milliseconds across agent runs in range."
+    ),
+    ("agent.translation_approval_pct"): (
+        "Percentage of reviewed translations in range rated thumbs-up."
+    ),
 }
 
 
-def _range_start(range_key: str, now: datetime) -> datetime | None:
-    """Compute UTC lower bound for today (Asia/Dubai), 24h, 7d, or all."""
+def _range_start(range_key: str, now: datetime, zone: str | None) -> datetime | None:
+    """Compute UTC lower bound for today (hotel local), 24h, 7d, or all."""
     if range_key == "today":
-        dubai_now = now + DUBAI_TZ_OFFSET
-        dubai_midnight = dubai_now.replace(hour=0, minute=0, second=0, microsecond=0)
-        return dubai_midnight - DUBAI_TZ_OFFSET
+        local = now.astimezone(_hotel_tz(zone or "UTC"))
+        return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     if range_key == "24h":
         return now - timedelta(hours=24)
     if range_key == "7d":
@@ -94,7 +112,7 @@ def _is_task_breached(doc: dict[str, Any], now: datetime) -> bool:
     if ack_due is not None:
         if ack_at is not None and ack_at > ack_due:
             return True
-        if ack_at is None and status in {"open", "assigned"} and now > ack_due:
+        if ack_at is None and status in {"open", "queued", "assigned"} and now > ack_due:
             return True
     if comp_due is not None:
         if comp_at is not None and comp_at > comp_due:
@@ -123,10 +141,12 @@ def _current_utc_shift(now: datetime) -> str:
     return "night"
 
 
-async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]:
+async def compute_analytics(
+    db: AsyncDatabase, range_key: str, zone: str | None = None
+) -> dict[str, Any]:
     """Compute full manager analytics using MongoDB aggregations and exact drilldown rules."""
     now = datetime.now(UTC)
-    start = _range_start(range_key, now)
+    start = _range_start(range_key, now, zone)
     task_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
     ts_match: dict[str, Any] = {"timestamp": {"$gte": start}} if start else {}
     created_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
@@ -150,7 +170,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     by_source = {row["_id"]: row["count"] for row in source_agg if row["_id"]}
 
     open_now_count = await db["tasks"].count_documents(
-        {"status": {"$in": ["open", "assigned", "acknowledged"]}}
+        {"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}}
     )
 
     tasks_in_range = await db["tasks"].find(task_match).to_list(length=5000)
@@ -219,7 +239,11 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             ver_counts[ver] += 1
 
     ver_total = sum(ver_counts.values())
-    reopen_denom = completed_tasks + by_status.get("assigned", 0)
+    reopen_denom = sum(
+        1
+        for task in tasks_in_range
+        if task.get("status") == "completed" or task.get("reopen_count", 0) > 0
+    )
 
     # Agent & safety metrics
     agent_tasks = sum(1 for t in tasks_in_range if t.get("source") == "agent")
@@ -231,11 +255,15 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     )
     injections = await db["security_events"].count_documents(created_match)
 
-    runs = await db["agent_runs"].find(created_match, {"latency_ms": 1, "fallback_used": 1}).to_list(
-        length=5000
+    runs = (
+        await db["agent_runs"]
+        .find(created_match, {"latency_ms": 1, "fallback_used": 1})
+        .to_list(length=5000)
     )
     fallbacks = sum(1 for r in runs if r.get("fallback_used"))
-    latencies = [float(r["latency_ms"]) for r in runs if isinstance(r.get("latency_ms"), (int, float))]
+    latencies = [
+        float(r["latency_ms"]) for r in runs if isinstance(r.get("latency_ms"), (int, float))
+    ]
 
     trans_reviewed = await db["translations"].count_documents(
         {**created_match, "rating": {"$in": ["up", "down"]}}
@@ -246,11 +274,13 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
         {**ts_match, "actor.type": "simulated_staff"}
     )
 
-    # Tasks per hour for the last 24 hours (Asia/Dubai labels)
+    # Tasks per hour for the last 24 hours (hotel local labels)
     last_24h_start = (now - timedelta(hours=23)).replace(minute=0, second=0, microsecond=0)
-    hourly_docs = await db["tasks"].find(
-        {"created_at": {"$gte": last_24h_start}}, {"created_at": 1}
-    ).to_list(length=5000)
+    hourly_docs = (
+        await db["tasks"]
+        .find({"created_at": {"$gte": last_24h_start}}, {"created_at": 1})
+        .to_list(length=5000)
+    )
     hour_buckets: dict[str, int] = {}
     for offset in range(24):
         bucket_utc = last_24h_start + timedelta(hours=offset)
@@ -267,11 +297,11 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
     for offset in range(24):
         bucket_utc = last_24h_start + timedelta(hours=offset)
         key = bucket_utc.strftime("%Y-%m-%dT%H")
-        dubai_hour = (bucket_utc + DUBAI_TZ_OFFSET).strftime("%H:00")
+        local_hour = bucket_utc.astimezone(_hotel_tz(zone or "UTC")).strftime("%H:%M")
         tasks_per_hour.append(
             {
                 "hour_key": key,
-                "label": dubai_hour,
+                "label": local_hour,
                 "count": hour_buckets[key],
             }
         )
@@ -283,11 +313,17 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
         doc["staff_email"]
         async for doc in db["shifts"].find({"date": today_iso, "shift": shift_name})
     }
-    staff_docs = await db["staff"].find({}).sort([("department", 1), ("name", 1)]).to_list(length=200)
-    active_tasks = await db["tasks"].find(
-        {"status": {"$in": ["open", "assigned", "acknowledged"]}},
-        {"assigned_to": 1, "department": 1},
-    ).to_list(length=5000)
+    staff_docs = (
+        await db["staff"].find({}).sort([("department", 1), ("name", 1)]).to_list(length=200)
+    )
+    active_tasks = (
+        await db["tasks"]
+        .find(
+            {"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}},
+            {"assigned_to": 1, "department": 1},
+        )
+        .to_list(length=5000)
+    )
 
     staff_workload = []
     dept_workload_map: dict[str, dict[str, Any]] = {}
@@ -297,7 +333,9 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
         dept = s["department"]
         open_cnt = sum(1 for t in active_tasks if t.get("assigned_to") == sid)
         comp_cnt = sum(
-            1 for t in tasks_in_range if t.get("assigned_to") == sid and t.get("status") == "completed"
+            1
+            for t in tasks_in_range
+            if t.get("assigned_to") == sid and t.get("status") == "completed"
         )
         ack_mins = [
             max(
@@ -321,9 +359,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             if t.get("assigned_to") == sid and t.get("completed_at")
         ]
         reminders_needed = sum(
-            int(t.get("reminders", 0))
-            for t in tasks_in_range
-            if t.get("assigned_to") == sid
+            int(t.get("reminders", 0)) for t in tasks_in_range if t.get("assigned_to") == sid
         )
         guest_issues = sum(
             1
@@ -331,7 +367,11 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             if t.get("assigned_to") == sid
             and (t.get("reopened_by_guest") or int(t.get("reopen_count", 0)) > 0)
         )
-        on_shift = s["email"] in on_shift_emails
+        toggle = s.get("shift_toggle")
+        on_shift = s.get("active", True) and (
+            toggle == "started"
+            or (toggle is None and is_staff_scheduled_now(s, on_shift_emails, now))
+        )
         staff_workload.append(
             {
                 "staff_id": sid,
@@ -371,7 +411,9 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
                 dept_workload_map[d]["ack_mins"].append(
                     max(
                         0.0,
-                        (_ensure_utc(t["acknowledged_at"]) - _ensure_utc(t["assigned_at"])).total_seconds()
+                        (
+                            _ensure_utc(t["acknowledged_at"]) - _ensure_utc(t["assigned_at"])
+                        ).total_seconds()
                         / 60.0,
                     )
                 )
@@ -460,9 +502,7 @@ async def compute_analytics(db: AsyncDatabase, range_key: str) -> dict[str, Any]
             "emergencies_escalated": _metric_obj("agent.emergencies_escalated", emergencies),
             "injections_blocked": _metric_obj("agent.injections_blocked", injections),
             "fallbacks_used": _metric_obj("agent.fallbacks_used", fallbacks),
-            "median_latency_ms": _metric_obj(
-                "agent.median_latency_ms", _percentile(latencies, 50)
-            ),
+            "median_latency_ms": _metric_obj("agent.median_latency_ms", _percentile(latencies, 50)),
             "translation_approval_pct": _metric_obj(
                 "agent.translation_approval_pct", _pct(trans_up, trans_reviewed)
             ),
@@ -480,10 +520,11 @@ async def get_metric_drilldown(
     *,
     metric: str,
     range_key: str,
+    zone: str | None = None,
 ) -> dict[str, Any]:
     """Return the exact tasks or events behind any analytics metric."""
     now = datetime.now(UTC)
-    start = _range_start(range_key, now)
+    start = _range_start(range_key, now, zone)
     task_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
     ts_match: dict[str, Any] = {"timestamp": {"$gte": start}} if start else {}
     created_match: dict[str, Any] = {"created_at": {"$gte": start}} if start else {}
@@ -499,46 +540,164 @@ async def get_metric_drilldown(
                 out[k] = v
         return out
 
+    # These two overview cards have their own windows, independent of the task range.
+    if metric in {"feedback.average_rating", "dining.covers_today"}:
+        if metric == "feedback.average_rating":
+            kind, field = "feedback_requests", "overall_rating"
+            query = {"status": "submitted", field: {"$gt": 0}}
+            definition = "All submitted guest ratings."
+        else:
+            from app.table_booking_service import COVER_KPI_STATUSES
+
+            kind, field = "table_bookings", "party_size"
+            query = {
+                "date": now.astimezone(_hotel_tz(zone or "UTC")).date().isoformat(),
+                "status": {"$in": list(COVER_KPI_STATUSES)},
+            }
+            definition = "Covers in confirmed, seated and completed bookings today."
+        items = []
+        async for doc in db[kind].find(query, {field: 1, "created_at": 1, "status": 1}):
+            row = serialize_simple(doc)
+            row["title"] = (
+                f"Rating {doc[field]}/5" if kind == "feedback_requests" else f"{doc[field]} covers"
+            )
+            items.append(row)
+        return {"metric": metric, "kind": kind, "definition": definition, "items": items}
+
     # Event/approval/run/security/translation drilldowns
     if metric == "agent.approvals_requested":
         docs = await db["approvals"].find(created_match).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "approvals", "items": [serialize_simple(d) for d in docs]}
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "approvals",
+            "items": [serialize_simple(d) for d in docs],
+        }
     if metric == "agent.approvals_approved":
-        docs = await db["approvals"].find({**created_match, "status": "approved"}).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "approvals", "items": [serialize_simple(d) for d in docs]}
+        docs = (
+            await db["approvals"]
+            .find({**created_match, "status": "approved"})
+            .sort("created_at", -1)
+            .to_list(length=200)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "approvals",
+            "items": [serialize_simple(d) for d in docs],
+        }
     if metric == "agent.approvals_rejected":
-        docs = await db["approvals"].find({**created_match, "status": "rejected"}).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "approvals", "items": [serialize_simple(d) for d in docs]}
+        docs = (
+            await db["approvals"]
+            .find({**created_match, "status": "rejected"})
+            .sort("created_at", -1)
+            .to_list(length=200)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "approvals",
+            "items": [serialize_simple(d) for d in docs],
+        }
     if metric == "agent.emergencies_escalated":
-        docs = await db["audit_events"].find({**ts_match, "action": "emergency.escalated"}).sort("timestamp", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "events", "items": [serialize_audit(d) for d in docs]}
+        docs = (
+            await db["audit_events"]
+            .find({**ts_match, "action": "emergency.escalated"})
+            .sort("timestamp", -1)
+            .to_list(length=200)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "events",
+            "items": [serialize_audit(d) for d in docs],
+        }
     if metric == "agent.injections_blocked":
-        docs = await db["security_events"].find(created_match).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "security_events", "items": [serialize_simple(d) for d in docs]}
+        docs = (
+            await db["security_events"]
+            .find(created_match)
+            .sort("created_at", -1)
+            .to_list(length=200)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "security_events",
+            "items": [serialize_simple(d) for d in docs],
+        }
     if metric in {"agent.fallbacks_used", "agent.median_latency_ms"}:
-        q = {**created_match, "fallback_used": True} if metric == "agent.fallbacks_used" else created_match
+        q = (
+            {**created_match, "fallback_used": True}
+            if metric == "agent.fallbacks_used"
+            else created_match
+        )
         docs = await db["agent_runs"].find(q).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "agent_runs", "items": [serialize_simple(d) for d in docs]}
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "agent_runs",
+            "items": [serialize_simple(d) for d in docs],
+        }
     if metric == "agent.translation_approval_pct":
-        docs = await db["translations"].find({**created_match, "rating": {"$in": ["up", "down"]}}).sort("created_at", -1).to_list(length=200)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "translations", "items": [serialize_simple(d) for d in docs]}
+        docs = (
+            await db["translations"]
+            .find({**created_match, "rating": {"$in": ["up", "down"]}})
+            .sort("created_at", -1)
+            .to_list(length=200)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "translations",
+            "items": [serialize_simple(d) for d in docs],
+        }
 
     # Task-based drilldowns
     if metric == "requests.open_now":
-        docs = await db["tasks"].find({"status": {"$in": ["open", "assigned", "acknowledged"]}}).sort("created_at", -1).to_list(length=500)
-        return {"metric": metric, "definition": METRIC_DEFINITIONS.get(metric, ""), "kind": "tasks", "items": [serialize_task(d) for d in docs]}
+        docs = (
+            await db["tasks"]
+            .find({"status": {"$in": ["open", "queued", "assigned", "acknowledged"]}})
+            .sort("created_at", -1)
+            .to_list(length=500)
+        )
+        return {
+            "metric": metric,
+            "definition": METRIC_DEFINITIONS.get(metric, ""),
+            "kind": "tasks",
+            "items": [serialize_task(d) for d in docs],
+        }
 
     if metric.startswith("hour."):
         hour_key = metric.split(".", 1)[1]
         bucket_start = datetime.strptime(hour_key, "%Y-%m-%dT%H").replace(tzinfo=UTC)
         bucket_end = bucket_start + timedelta(hours=1)
-        docs = await db["tasks"].find({"created_at": {"$gte": bucket_start, "$lt": bucket_end}}).sort("created_at", -1).to_list(length=500)
-        return {"metric": metric, "definition": f"Tasks created during {hour_key} UTC.", "kind": "tasks", "items": [serialize_task(d) for d in docs]}
+        docs = (
+            await db["tasks"]
+            .find({"created_at": {"$gte": bucket_start, "$lt": bucket_end}})
+            .sort("created_at", -1)
+            .to_list(length=500)
+        )
+        return {
+            "metric": metric,
+            "definition": f"Tasks created during {hour_key} UTC.",
+            "kind": "tasks",
+            "items": [serialize_task(d) for d in docs],
+        }
 
     if metric.startswith("staff."):
         staff_id = metric.split(".", 1)[1]
-        docs = await db["tasks"].find({**task_match, "assigned_to": staff_id}).sort("created_at", -1).to_list(length=500)
-        return {"metric": metric, "definition": "Tasks assigned to this staff member.", "kind": "tasks", "items": [serialize_task(d) for d in docs]}
+        docs = (
+            await db["tasks"]
+            .find({**task_match, "assigned_to": staff_id})
+            .sort("created_at", -1)
+            .to_list(length=500)
+        )
+        return {
+            "metric": metric,
+            "definition": "Tasks assigned to this staff member.",
+            "kind": "tasks",
+            "items": [serialize_task(d) for d in docs],
+        }
 
     all_tasks = await db["tasks"].find(task_match).sort("created_at", -1).to_list(length=5000)
     matched: list[dict[str, Any]] = []
@@ -568,14 +727,18 @@ async def get_metric_drilldown(
         matched = [t for t in all_tasks if _is_task_breached(t, now)]
     elif metric == "sla.ack_on_time_pct":
         matched = [
-            t for t in all_tasks
-            if t.get("acknowledged_at") and t.get("ack_due_at")
+            t
+            for t in all_tasks
+            if t.get("acknowledged_at")
+            and t.get("ack_due_at")
             and _ensure_utc(t["acknowledged_at"]) <= _ensure_utc(t["ack_due_at"])
         ]
     elif metric == "sla.complete_on_time_pct":
         matched = [
-            t for t in all_tasks
-            if t.get("completed_at") and t.get("complete_due_at")
+            t
+            for t in all_tasks
+            if t.get("completed_at")
+            and t.get("complete_due_at")
             and _ensure_utc(t["completed_at"]) <= _ensure_utc(t["complete_due_at"])
         ]
     elif metric == "recovery.reminders":
@@ -586,8 +749,11 @@ async def get_metric_drilldown(
         matched = [t for t in all_tasks if t.get("escalated")]
     elif metric == "recovery.recovered_without_manager":
         matched = [
-            t for t in all_tasks
-            if _is_task_breached(t, now) and t.get("status") == "completed" and not t.get("escalated")
+            t
+            for t in all_tasks
+            if _is_task_breached(t, now)
+            and t.get("status") == "completed"
+            and not t.get("escalated")
         ]
     elif metric == "recovery.reopened_pct":
         matched = [t for t in all_tasks if int(t.get("reopen_count", 0)) > 0]

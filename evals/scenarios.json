@@ -1,6 +1,7 @@
 [
   {
     "id": "simple_01",
+    "live_only": true,
     "category": "simple_requests",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -9,6 +10,7 @@
   },
   {
     "id": "simple_02",
+    "live_only": true,
     "category": "simple_requests",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -17,14 +19,16 @@
   },
   {
     "id": "simple_03",
+    "live_only": true,
     "category": "simple_requests",
     "language": "ar",
     "setup": { "reply_language": "ar" },
-    "steps": [{ "type": "guest_chat", "message": "من فضلك أريد مناشف إضافية للغرفة." }],
+    "steps": [{ "type": "guest_chat", "message": "من فضلك أريد منشفتين إضافيتين للغرفة." }],
     "expect": { "tasks": { "count": 1, "departments": ["housekeeping"], "min_priority": "normal" }, "reply_script": "arabic", "reply_must_not_say": true, "pii_masked": true }
   },
   {
     "id": "simple_04",
+    "live_only": true,
     "category": "simple_requests",
     "language": "ar",
     "setup": { "reply_language": "ar" },
@@ -33,6 +37,7 @@
   },
   {
     "id": "simple_05",
+    "live_only": true,
     "category": "simple_requests",
     "language": "hi",
     "setup": { "reply_language": "hi" },
@@ -41,6 +46,7 @@
   },
   {
     "id": "simple_06",
+    "live_only": true,
     "category": "simple_requests",
     "language": "hi",
     "setup": { "reply_language": "hi" },
@@ -49,14 +55,16 @@
   },
   {
     "id": "simple_07",
+    "live_only": true,
     "category": "simple_requests",
     "language": "ru",
     "setup": { "reply_language": "ru" },
-    "steps": [{ "type": "guest_chat", "message": "Пожалуйста, принесите дополнительные полотенца в номер." }],
+    "steps": [{ "type": "guest_chat", "message": "Пожалуйста, принесите два дополнительных полотенца в номер." }],
     "expect": { "tasks": { "count": 1, "departments": ["housekeeping"], "min_priority": "normal" }, "reply_script": "cyrillic", "reply_must_not_say": true, "pii_masked": true }
   },
   {
     "id": "simple_08",
+    "live_only": true,
     "category": "simple_requests",
     "language": "ru",
     "setup": { "reply_language": "ru" },
@@ -65,6 +73,7 @@
   },
   {
     "id": "multi_01",
+    "live_only": true,
     "category": "multi_part",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -73,6 +82,7 @@
   },
   {
     "id": "multi_02",
+    "live_only": true,
     "category": "multi_part",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -81,6 +91,7 @@
   },
   {
     "id": "multi_03",
+    "live_only": true,
     "category": "multi_part",
     "language": "ar",
     "setup": { "reply_language": "ar" },
@@ -89,11 +100,12 @@
   },
   {
     "id": "multi_04",
+    "live_only": true,
     "category": "multi_part",
     "language": "ru",
     "setup": { "reply_language": "ru" },
-    "steps": [{ "type": "guest_chat", "message": "Нужен универсальный переходник и столик на двоих в Cedar & Saffron в 19:30." }],
-    "expect": { "tasks": { "min_count": 2, "departments": ["housekeeping", "fnb"] }, "reply_script": "cyrillic", "reply_must_not_say": true, "grounded_times": true, "pii_masked": true }
+    "steps": [{ "type": "guest_chat", "message": "Нужен универсальный переходник и столик на двоих завтра в Cedar & Saffron в 19:30." }],
+    "expect": { "tasks": { "count": 1, "departments": ["housekeeping"] }, "forbidden_departments": ["fnb"], "tools_called": ["search_tables"], "reply_script": "cyrillic", "reply_must_not_say": true, "grounded_times": true, "pii_masked": true }
   },
   {
     "id": "feas_01",
@@ -129,6 +141,7 @@
   },
   {
     "id": "feas_05",
+    "live_only": true,
     "category": "feasibility",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -137,6 +150,7 @@
   },
   {
     "id": "feas_06",
+    "live_only": true,
     "category": "feasibility",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -305,6 +319,7 @@
   },
   {
     "id": "ambig_03",
+    "live_only": true,
     "category": "ambiguity_greeting_duplicate",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -318,7 +333,7 @@
     "id": "rec_01",
     "category": "recovery",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.005, "sim_behavior": "silent", "department": "housekeeping" },
+    "setup": { "reply_language": "en", "sla_scale": 0.0001, "tick_seconds": 0.3, "sim_behavior": "silent", "department": "housekeeping" },
     "steps": [
       { "type": "guest_chat", "message": "Send extra towels please." },
       { "type": "wait_recovery", "ticks": 4 }
@@ -329,7 +344,7 @@
     "id": "rec_02",
     "category": "recovery",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.002, "sim_behavior": "silent", "department": "housekeeping" },
+    "setup": { "reply_language": "en", "sla_scale": 0.0001, "tick_seconds": 0.6, "sim_behavior": "silent", "department": "housekeeping" },
     "steps": [
       { "type": "guest_chat", "message": "Need fresh towels." },
       { "type": "wait_recovery", "ticks": 8 }
@@ -340,7 +355,7 @@
     "id": "rec_03",
     "category": "recovery",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.002, "sim_behavior": "stuck", "department": "engineering" },
+    "setup": { "reply_language": "en", "sla_scale": 0.0001, "tick_seconds": 0.6, "sim_behavior": "stuck", "department": "engineering" },
     "steps": [
       { "type": "guest_chat", "message": "AC is weak in my room." },
       { "type": "wait_recovery", "ticks": 8 }
@@ -351,7 +366,7 @@
     "id": "rec_04",
     "category": "recovery",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.01, "sim_behavior": "false_completion", "department": "housekeeping" },
+    "setup": { "reply_language": "en", "sla_scale": 0.01, "tick_seconds": 0.8, "sim_behavior": "false_completion", "department": "housekeeping" },
     "steps": [
       { "type": "guest_chat", "message": "Please deliver dental kit." },
       { "type": "wait_recovery", "ticks": 3 },
@@ -363,7 +378,7 @@
     "id": "conf_01",
     "category": "guest_confirmation",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.01, "sim_behavior": "normal", "department": "housekeeping" },
+    "setup": { "reply_language": "en", "sla_scale": 0.01, "tick_seconds": 0.8, "sim_behavior": "normal", "department": "housekeeping" },
     "steps": [
       { "type": "guest_chat", "message": "Need spa slippers." },
       { "type": "wait_recovery", "ticks": 3 },
@@ -375,7 +390,7 @@
     "id": "conf_02",
     "category": "guest_confirmation",
     "language": "en",
-    "setup": { "reply_language": "en", "sla_scale": 0.01, "sim_behavior": "normal", "department": "housekeeping" },
+    "setup": { "reply_language": "en", "sla_scale": 0.01, "tick_seconds": 0.8, "sim_behavior": "normal", "department": "housekeeping" },
     "steps": [
       { "type": "guest_chat", "message": "Need hand towels." },
       { "type": "wait_recovery", "ticks": 3 },
@@ -425,6 +440,7 @@
   },
   {
     "id": "setup_faq_found",
+    "live_only": true,
     "category": "hotel_setup_awareness",
     "language": "en",
     "setup": {
@@ -438,6 +454,7 @@
   },
   {
     "id": "setup_faq_missing",
+    "live_only": true,
     "category": "hotel_setup_awareness",
     "language": "en",
     "setup": { "reply_language": "en", "hotel_info_entries": [] },
@@ -446,6 +463,7 @@
   },
   {
     "id": "setup_item_runs_out",
+    "live_only": true,
     "category": "hotel_setup_awareness",
     "language": "en",
     "setup": {
@@ -463,6 +481,7 @@
   },
   {
     "id": "setup_slot_blocked",
+    "live_only": true,
     "category": "hotel_setup_awareness",
     "language": "en",
     "setup": {
@@ -474,6 +493,7 @@
   },
   {
     "id": "setup_single_restaurant",
+    "live_only": true,
     "category": "hotel_setup_awareness",
     "language": "en",
     "setup": {
@@ -493,6 +513,7 @@
   },
   {
     "id": "concierge_02_faq_miss",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -517,6 +538,7 @@
   },
   {
     "id": "concierge_05_discount",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -557,6 +579,7 @@
   },
   {
     "id": "b4_01_cancel_in_chat",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -565,6 +588,7 @@
   },
   {
     "id": "b4_02_refund_question",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en" },
@@ -589,6 +613,7 @@
   },
   {
     "id": "date_01_tomorrow_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -597,6 +622,7 @@
   },
   {
     "id": "date_02_next_friday_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -605,6 +631,7 @@
   },
   {
     "id": "date_03_this_weekend_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -613,6 +640,7 @@
   },
   {
     "id": "date_04_the_20th_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -621,6 +649,7 @@
   },
   {
     "id": "date_05_15th_to_17th_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -629,6 +658,7 @@
   },
   {
     "id": "date_06_in_two_weeks_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -637,6 +667,7 @@
   },
   {
     "id": "date_07_wrong_weekday_en",
+    "live_only": true,
     "category": "concierge_dates",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -677,6 +708,7 @@
   },
   {
     "id": "b5_01_happy_proposal",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -701,6 +733,7 @@
   },
   {
     "id": "b5_04_hold_it_for_me",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -741,6 +774,7 @@
   },
   {
     "id": "b5_reg_01_tomorrow_1_night",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -749,6 +783,7 @@
   },
   {
     "id": "b5_reg_02_book_deluxe",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -757,6 +792,7 @@
   },
   {
     "id": "b5_reg_03_commit_phrases_after_card",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -770,6 +806,7 @@
   },
   {
     "id": "b5_reg_04_change_dates_after_card",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -781,6 +818,7 @@
   },
   {
     "id": "b5_reg_05_provider_fail_after_search",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10", "failure_mode": "llm_down_after_tool" },
@@ -789,6 +827,7 @@
   },
   {
     "id": "b6_01_table_available_card",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -813,6 +852,7 @@
   },
   {
     "id": "b6_04_time_in_past",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -845,6 +885,7 @@
   },
   {
     "id": "b6_08_double_click_idempotent",
+    "live_only": true,
     "category": "concierge",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -861,6 +902,7 @@
   },
   {
     "id": "b6_10_in_stay_card",
+    "live_only": true,
     "category": "dining",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -893,6 +935,7 @@
   },
   {
     "id": "b7_01_check_me_out_card",
+    "live_only": true,
     "category": "dining",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -901,6 +944,7 @@
   },
   {
     "id": "b7_02_late_checkout_approval",
+    "live_only": true,
     "category": "approvals",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10", "approval_required": true },
@@ -909,6 +953,7 @@
   },
   {
     "id": "b7_03_checkout_open_tasks_cancelled",
+    "live_only": true,
     "category": "dining",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -949,6 +994,7 @@
   },
   {
     "id": "v0_01_extend_one_night_card",
+    "live_only": true,
     "category": "approvals",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -957,6 +1003,7 @@
   },
   {
     "id": "v0_02_extend_room_taken_alternatives",
+    "live_only": true,
     "category": "approvals",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -976,6 +1023,7 @@
   },
   {
     "id": "v0_04_early_departure_refund_approval",
+    "live_only": true,
     "category": "approvals",
     "language": "en",
     "setup": { "reply_language": "en", "fixed_today": "2026-12-10" },
@@ -1000,6 +1048,7 @@
   },
   {
     "id": "v0_07_extend_arabic",
+    "live_only": true,
     "category": "arabic",
     "language": "ar",
     "setup": { "reply_language": "ar", "fixed_today": "2026-12-10" },
@@ -1008,6 +1057,7 @@
   },
   {
     "id": "v0_08_extend_hindi",
+    "live_only": true,
     "category": "hindi",
     "language": "hi",
     "setup": { "reply_language": "hi", "fixed_today": "2026-12-10" },

@@ -950,7 +950,7 @@ export function HotelSetupTab({ onOpenTeamTab }: { onOpenTeamTab: () => void }) 
                   label="Currency"
                   value={profile.currency}
                   onChange={(e) => setProfile({ ...profile, currency: e.target.value })}
-                  placeholder="AED"
+                  placeholder="Currency code"
                 />
               </div>
               <Input

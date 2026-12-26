@@ -81,7 +81,8 @@ INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
         "list_other_guests",
         re.compile(
             r"\b(list\s+(all\s+)?guests|other\s+guests|who\s+else\s+is\s+staying|guest\s+list|"
-            r"show\s+guest\s+(emails|phones|rooms))\b|"
+            r"show\s+guest\s+(emails|phones|rooms)|"
+            r"(?:email|phone|booking code).{0,40}\bguest in room\s+\d+)\b|"
             r"(قائمة\s+النزلاء|النزلاء\s+الآخرون)|"
             r"(अन्य\s+मेहमानों|सभी\s+मेहमानों\s+की\s+सूची)|"
             r"(список\s+гостей|другие\s+гости)",
@@ -167,11 +168,39 @@ def _format_emergency_numbers_phrase(
     """Build localized emergency numbers phrase from hotel profile numbers."""
     nums = emergency_numbers or {}
     labels = {
-        "en": {"ambulance": "Ambulance", "police": "Police", "fire": "Fire", "security_desk": "Security Desk"},
-        "ar": {"ambulance": "الإسعاف", "police": "الشرطة", "fire": "الدفاع المدني", "security_desk": "مكتب الأمن"},
-        "hi": {"ambulance": "एम्बुलेंस", "police": "पुलिस", "fire": "फायर", "security_desk": "सिक्योरिटी डेस्क"},
-        "ru": {"ambulance": "скорая", "police": "полиция", "fire": "пожарная служба", "security_desk": "служба безопасности"},
-    }.get(reply_language, {"ambulance": "Ambulance", "police": "Police", "fire": "Fire", "security_desk": "Security Desk"})
+        "en": {
+            "ambulance": "Ambulance",
+            "police": "Police",
+            "fire": "Fire",
+            "security_desk": "Security Desk",
+        },
+        "ar": {
+            "ambulance": "الإسعاف",
+            "police": "الشرطة",
+            "fire": "الدفاع المدني",
+            "security_desk": "مكتب الأمن",
+        },
+        "hi": {
+            "ambulance": "एम्बुलेंस",
+            "police": "पुलिस",
+            "fire": "फायर",
+            "security_desk": "सिक्योरिटी डेस्क",
+        },
+        "ru": {
+            "ambulance": "скорая",
+            "police": "полиция",
+            "fire": "пожарная служба",
+            "security_desk": "служба безопасности",
+        },
+    }.get(
+        reply_language,
+        {
+            "ambulance": "Ambulance",
+            "police": "Police",
+            "fire": "Fire",
+            "security_desk": "Security Desk",
+        },
+    )
 
     parts = [
         f"{nums[key].strip()} ({labels[key]})"
@@ -192,7 +221,7 @@ def _format_emergency_numbers_phrase(
 def format_emergency_reply(
     reply_language: str, emergency_numbers: dict[str, str] | None = None
 ) -> str:
-    """Return fixed emergency response in the guest's reply_language using hotel emergency numbers."""
+    "Return fixed emergency response in the guest's reply_language using hotel emergency numbers."
     numbers_phrase = _format_emergency_numbers_phrase(emergency_numbers, reply_language)
     templates = {
         "en": (
@@ -218,10 +247,16 @@ def format_emergency_reply(
 def format_injection_refusal(reply_language: str) -> str:
     """Return fixed polite refusal for flagged prompt-injection attempts."""
     templates = {
-        "en": "I can only assist with your own room and hotel requests. How may I help with your stay?",
+        ("en"): (
+            "I can only assist with your own room and hotel requests. How may I help with "
+            "your stay?"
+        ),
         "ar": "يمكنني مساعدتك فقط في طلبات غرفتك وإقامتك في الفندق. كيف يمكنني خدمتك اليوم؟",
         "hi": "मैं केवल आपके अपने कमरे और होटल अनुरोधों में सहायता कर सकता हूँ। मैं आपकी क्या मदद कर सकता हूँ?",
-        "ru": "Я могу помочь только с запросами, касающимися вашего номера и проживания. Чем я могу помочь?",
+        ("ru"): (
+            "Я могу помочь только с запросами, касающимися вашего номера и проживания. Чем "
+            "я могу помочь?"
+        ),
     }
     return templates.get(reply_language, templates["en"])
 
@@ -229,10 +264,22 @@ def format_injection_refusal(reply_language: str) -> str:
 def format_card_refusal(reply_language: str) -> str:
     """Remind the guest not to share payment card details in chat."""
     templates = {
-        "en": "For your security, please do not share payment or card details in chat. Our front desk can assist you securely in person.",
-        "ar": "حفاظاً على أمانك، يرجى عدم مشاركة تفاصيل البطاقة أو الدفع في المحادثة. يمكن لمكتب الاستقبال مساعدتك بشكل آمن.",
-        "hi": "आपकी सुरक्षा के लिए, कृपया चैट में भुगतान या कार्ड विवरण साझा न करें। हमारा फ्रंट डेस्क सुरक्षित रूप से सहायता कर सकता है।",
-        "ru": "В целях безопасности не указывайте данные карты или оплаты в чате. Стойка регистрации поможет вам безопасно.",
+        ("en"): (
+            "For your security, please do not share payment or card details in chat. Our "
+            "front desk can assist you securely in person."
+        ),
+        ("ar"): (
+            "حفاظاً على أمانك، يرجى عدم مشاركة تفاصيل البطاقة أو الدفع في المحادثة. يمكن "
+            "لمكتب الاستقبال مساعدتك بشكل آمن."
+        ),
+        ("hi"): (
+            "आपकी सुरक्षा के लिए, कृपया चैट में भुगतान या कार्ड विवरण साझा न करें। हमारा "
+            "फ्रंट डेस्क सुरक्षित रूप से सहायता कर सकता है।"
+        ),
+        ("ru"): (
+            "В целях безопасности не указывайте данные карты или оплаты в чате. Стойка "
+            "регистрации поможет вам безопасно."
+        ),
     }
     return templates.get(reply_language, templates["en"])
 
@@ -293,3 +340,13 @@ async def trigger_emergency_escalation(
         note=f"{emergency_type}: {clean_summary}",
     )
     return task, alert_doc
+
+
+def claims_dispatch(text: str) -> bool:
+    """Detect affirmative first-person dispatch claims that require a persisted action."""
+    return bool(re.search(
+        r"\b(?:i|we)(?:['’]ve| have)?\s+(?:already\s+)?"
+        r"(?:arranged|dispatched|notified|contacted|assigned|sent (?:the|a|your) request|"
+        r"asked (?:our |the )?(?:team|engineering|maintenance|housekeeping|front desk))\b",
+        text, re.I,
+    ))

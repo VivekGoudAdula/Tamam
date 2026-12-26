@@ -82,8 +82,8 @@ async def create_task(
 @router.get("")
 async def list_tasks(
     current_user: StaffOrManagerUser,
-    task_status: TaskStatus | None = Query(None, alias="status"),
-    department: Department | None = Query(None),
+    task_status: Annotated[TaskStatus | None, Query(alias="status")] = None,
+    department: Department | None = None,
 ) -> list[dict[str, Any]]:
     """List tasks (managers see all with optional filters; staff see only their own)."""
     db = get_user_tenant_db(current_user)

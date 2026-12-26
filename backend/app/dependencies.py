@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jwt
 from bson import ObjectId
@@ -34,9 +35,24 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def compute_stay_expiry(check_out: datetime) -> datetime:
-    """Return stay access expiration timestamp (check-out + 2 hours)."""
+def compute_stay_expiry(
+    check_out: datetime, zone: str | None = None, checkout_time: str | None = None
+) -> datetime:
+    """Public stays store a calendar date at UTC midnight, not a departure instant."""
+    if checkout_time:
+        try:
+            hour, minute = map(int, checkout_time.split(":")[:2])
+            check_out = check_out.replace(hour=hour, minute=minute, tzinfo=ZoneInfo(zone or "UTC"))
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
     return ensure_utc(check_out) + timedelta(hours=2)
+
+
+async def reservation_expiry(db: TenantDatabase, stay: dict, zone: str | None) -> datetime:
+    if stay.get("source") != "public_booking":
+        return compute_stay_expiry(stay["check_out"])
+    profile = await db["settings"].find_one({"key": "hotel_profile"}) or {}
+    return compute_stay_expiry(stay["check_out"], zone, profile.get("check_out_time") or "12:00")
 
 
 async def get_current_user(
@@ -75,7 +91,7 @@ async def get_current_user(
             raise _unauthorized("Stay session expired")
         if res_doc.get("status") not in ACTIVE_STAY_STATUSES:
             raise _unauthorized("Stay is not active")
-        if datetime.now(UTC) > compute_stay_expiry(res_doc["check_out"]):
+        if datetime.now(UTC) > await reservation_expiry(tdb, res_doc, hotel_doc.get("timezone")):
             raise _unauthorized("Stay access has expired")
 
         current_hotel_id.set(token_hotel_id)
@@ -90,6 +106,7 @@ async def get_current_user(
             stay_status=res_doc.get("status"),
             hotel_id=token_hotel_id,
             hotel_name=hotel_doc["name"],
+            hotel_timezone=hotel_doc.get("timezone"),
             modules=resolve_hotel_modules(hotel_doc),
         )
 
@@ -137,9 +154,13 @@ async def get_current_user(
         email=user_doc["email"],
         role="manager" if support_view else role,
         department=None if support_view else user_doc.get("department"),
-        must_change_password=False if support_view else bool(user_doc.get("must_change_password", False)),
+        must_change_password=False
+        if support_view
+        else bool(user_doc.get("must_change_password", False)),
         hotel_id=token_hotel_id,
         hotel_name=hotel_doc["name"],
+        hotel_timezone=hotel_doc.get("timezone"),
+        hotel_currency=hotel_doc.get("currency"),
         support_view=support_view,
         modules=resolve_hotel_modules(hotel_doc),
     )

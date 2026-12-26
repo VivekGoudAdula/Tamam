@@ -31,10 +31,7 @@ async def get_department_capacities(db: Any) -> dict[str, int]:
     if doc is None:
         doc = await db["settings"].find_one({"_id": "department_capacities"})
     raw = doc.get("capacities", {}) if doc else {}
-    return {
-        dept: max(1, int(raw.get(dept, DEFAULT_CAPACITY)))
-        for dept in DEPARTMENTS
-    }
+    return {dept: max(1, int(raw.get(dept, DEFAULT_CAPACITY))) for dept in DEPARTMENTS}
 
 
 def is_staff_scheduled_now(
@@ -42,7 +39,7 @@ def is_staff_scheduled_now(
     one_off_emails: set[str],
     now: datetime,
 ) -> bool:
-    """Return True if the staff member has a one-off shift or weekly pattern for the current slot."""
+    "Return True if the staff member has a one-off shift or weekly pattern for the current slot."
     if staff_doc.get("email") in one_off_emails:
         return True
     weekly = staff_doc.get("weekly_shifts") or {}
@@ -78,7 +75,12 @@ def compute_staff_availability(
 async def get_active_task_counts(db: AsyncDatabase) -> dict[str, int]:
     """Count open/assigned/acknowledged tasks grouped by assigned_to staff ID."""
     pipeline = [
-        {"$match": {"status": {"$in": ["open", "assigned", "acknowledged"]}, "assigned_to": {"$ne": None}}},
+        {
+            "$match": {
+                "status": {"$in": ["open", "assigned", "acknowledged"]},
+                "assigned_to": {"$ne": None},
+            }
+        },
         {"$group": {"_id": "$assigned_to", "count": {"$sum": 1}}},
     ]
     counts: dict[str, int] = {}
@@ -97,7 +99,7 @@ async def pick_available_staff(
     preferred_language: str | None = None,
     allow_busy_fallback: bool = True,
 ) -> dict[str, Any] | None:
-    """Pick the best active, on-shift staff member in department respecting availability & capacity."""
+    "Pick the best active, on-shift staff member in department respecting availability & capacity."
     excluded = exclude_ids or set()
     today_iso = now.date().isoformat()
     shift_name = current_shift_name(now)
@@ -132,7 +134,9 @@ async def pick_available_staff(
             continue
 
         busy_rank = 0 if avail == "available" else 1
-        lang_rank = 0 if preferred_language and preferred_language in member.get("languages", []) else 1
+        lang_rank = (
+            0 if preferred_language and preferred_language in member.get("languages", []) else 1
+        )
         eligible.append((busy_rank, lang_rank, active_count, member.get("name", ""), member))
 
     if not eligible:
@@ -145,7 +149,12 @@ async def get_last_assigned_times(db: AsyncDatabase) -> dict[str, datetime]:
     """Return the most recent assigned_at (or created_at) timestamp per staff ID."""
     pipeline = [
         {"$match": {"assigned_to": {"$ne": None}}},
-        {"$group": {"_id": "$assigned_to", "last_ts": {"$max": {"$ifNull": ["$assigned_at", "$created_at"]}}}},
+        {
+            "$group": {
+                "_id": "$assigned_to",
+                "last_ts": {"$max": {"$ifNull": ["$assigned_at", "$created_at"]}},
+            }
+        },
     ]
     result: dict[str, datetime] = {}
     async for row in await db["tasks"].aggregate(pipeline):
@@ -200,14 +209,19 @@ async def pick_ranked_staff_v2(
             continue
 
         last_ts = last_assigned.get(sid, epoch)
-        idle_minutes = int(max(0, (now - last_ts).total_seconds() // 60)) if last_ts != epoch else None
-        lang_rank = 0 if preferred_language and preferred_language in member.get("languages", []) else 1
+        idle_minutes = (
+            int(max(0, (now - last_ts).total_seconds() // 60)) if last_ts != epoch else None
+        )
+        lang_rank = (
+            0 if preferred_language and preferred_language in member.get("languages", []) else 1
+        )
         meta = {
             "availability": avail,
             "active_tasks": active_count,
             "capacity": dept_cap,
             "idle_minutes": idle_minutes,
             "assigned_while_busy": avail == "busy",
+            "language_match": lang_rank == 0,
             "priority": priority,
         }
         entry = (active_count, last_ts, lang_rank, member.get("name", ""), member, meta)
@@ -219,7 +233,7 @@ async def pick_ranked_staff_v2(
     pool = available_pool if available_pool else busy_pool
     if not pool:
         return None
-    pool.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    pool.sort(key=lambda item: (item[0], item[2], item[1], item[3]))
     chosen = pool[0]
     return chosen[4], chosen[5]
 
@@ -296,7 +310,11 @@ async def reassign_tasks_for_deactivated_staff(
                 task_id=str(task_doc["_id"]),
                 status_before=task_doc["status"],
                 status_after="open",
-                note=f"Unassigned after {staff_doc['name']} was deactivated (no active peer available)",
+                note=(
+                    "Unassigned after "
+                    f"{staff_doc['name']}"
+                    " was deactivated (no active peer available)"
+                ),
             )
         reassigned += 1
 

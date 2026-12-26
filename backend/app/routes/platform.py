@@ -1,6 +1,5 @@
 """Super-admin platform routes (/platform/*) and public hotel routes (/public/hotels/*)."""
 
-import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -128,7 +127,9 @@ async def platform_hotel_detail(
                 "invite_sent_at": sent_at.isoformat() if isinstance(sent_at, datetime) else None,
                 "email_status": m.get("email_status"),
                 "email_error": m.get("email_error"),
-                "created_at": m["created_at"].isoformat() if isinstance(m.get("created_at"), datetime) else None,
+                "created_at": m["created_at"].isoformat()
+                if isinstance(m.get("created_at"), datetime)
+                else None,
             }
         )
 
@@ -309,7 +310,9 @@ async def platform_create_manager(
         purpose="invite",
     )
     if email_status == "not_configured":
-        await tdb["users"].update_one({"_id": res.inserted_id}, {"$set": {"email_status": "not_configured"}})
+        await tdb["users"].update_one(
+            {"_id": res.inserted_id}, {"$set": {"email_status": "not_configured"}}
+        )
 
     masked = mask_email(email)
     await record_platform_audit(
@@ -583,11 +586,7 @@ async def public_hotel_scorecard(slug: str | None = None) -> dict[str, Any]:
     """Return aggregate-only stats from the latest completed evaluation run for a hotel."""
     try:
         db = db_manager.get_database()
-        hotel_doc = (
-            await get_hotel_by_slug(db, slug)
-            if slug
-            else await get_default_demo_hotel(db)
-        )
+        hotel_doc = await get_hotel_by_slug(db, slug) if slug else await get_default_demo_hotel(db)
         if hotel_doc is None:
             return {"available": False}
         tdb = tenant_db(db, str(hotel_doc["_id"]))

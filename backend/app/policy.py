@@ -186,14 +186,40 @@ def format_approval_chat_message(
     detail = f" ({note_or_reason.strip()})" if note_or_reason and note_or_reason.strip() else ""
     if approved:
         templates = {
-            "en": f"Good news: your request ({summary}) has been approved by the manager{detail}. Our team is handling it now.",
-            "ar": f"خبر سار: تمت الموافقة من المدير على طلبك ({summary}){detail}. فريقنا يتعامل معه الآن.",
-            "hi": f"अच्छी खबर: मैनेजर ने आपके अनुरोध ({summary}) को स्वीकृत कर दिया है{detail}। हमारी टीम इस पर काम कर रही है।",
-            "ru": f"Хорошая новость: менеджер одобрил ваш запрос ({summary}){detail}. Наша команда уже занимается им.",
+            ("en"): (
+                "Good news: your request ("
+                f"{summary}"
+                ") has been approved by the manager"
+                f"{detail}"
+                ". Our team is handling it now."
+            ),
+            ("ar"): (
+                "خبر سار: تمت الموافقة من المدير على طلبك ("
+                f"{summary}"
+                ")"
+                f"{detail}"
+                ". فريقنا يتعامل معه الآن."
+            ),
+            ("hi"): (
+                "अच्छी खबर: मैनेजर ने आपके अनुरोध ("
+                f"{summary}"
+                ") को स्वीकृत कर दिया है"
+                f"{detail}"
+                "। हमारी टीम इस पर काम कर रही है।"
+            ),
+            ("ru"): (
+                "Хорошая новость: менеджер одобрил ваш запрос ("
+                f"{summary}"
+                ")"
+                f"{detail}"
+                ". Наша команда уже занимается им."
+            ),
         }
     else:
         templates = {
-            "en": f"Update from the manager: your request ({summary}) could not be approved{detail}.",
+            ("en"): (
+                f"Update from the manager: your request ({summary}) could not be approved{detail}."
+            ),
             "ar": f"تحديث من المدير: تعذر قبول طلبك ({summary}){detail}.",
             "hi": f"मैनेजर की ओर से अपडेट: आपका अनुरोध ({summary}) स्वीकृत नहीं हो सका{detail}।",
             "ru": f"Ответ менеджера: ваш запрос ({summary}) не может быть одобрен{detail}.",

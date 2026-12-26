@@ -23,8 +23,7 @@ NUMBER_RE = re.compile(r"\d+")
 
 def _numbers_preserved(source: str, target: str) -> bool:
     """Verify every numeric token in source appears in target."""
-    source_nums = NUMBER_RE.findall(source)
-    return all(num in target for num in source_nums)
+    return sorted(NUMBER_RE.findall(source)) == sorted(NUMBER_RE.findall(target))
 
 
 def _build_english_instruction(task_doc: dict[str, Any]) -> str:

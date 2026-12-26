@@ -215,7 +215,12 @@ async def get_guest_reply_language_by_id(db: AsyncDatabase, guest_id: str | None
     if not guest_id:
         return "en"
     try:
-        user_doc = await db["users"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1})
+        stay = await db["reservations"].find_one({"_id": ObjectId(guest_id)}, {"reply_language": 1})
+        if stay and stay.get("reply_language"):
+            return str(stay["reply_language"])
+        user_doc = await db["users"].find_one(
+            {"_id": ObjectId(guest_id)}, {"reply_language": 1, "email": 1}
+        )
     except Exception:
         return "en"
     if user_doc:
@@ -244,10 +249,19 @@ def format_confirmation_prompt(title: str, reply_language: str) -> str:
 def format_reopened_reply(reply_language: str) -> str:
     """Fixed template informing the guest that their reopened request is being handled."""
     templates = {
-        "en": "We are sorry this was not resolved. We have reopened your request with higher priority and our team is on it now.",
+        ("en"): (
+            "We are sorry this was not resolved. We have reopened your request with higher "
+            "priority and our team is on it now."
+        ),
         "ar": "نأسف لعدم حل المشكلة. لقد أعدنا فتح طلبك بأولوية أعلى وفريقنا يتعامل معه الآن.",
-        "hi": "हमें खेद है कि यह हल नहीं हुआ। हमने आपके अनुरोध को उच्च प्राथमिकता के साथ फिर से खोल दिया है और हमारी टीम इस पर काम कर रही है।",
-        "ru": "Нам жаль, что проблема не была решена. Мы повторно открыли ваш запрос с повышенным приоритетом, и наша команда уже занимается им.",
+        ("hi"): (
+            "हमें खेद है कि यह हल नहीं हुआ। हमने आपके अनुरोध को उच्च प्राथमिकता के साथ फिर "
+            "से खोल दिया है और हमारी टीम इस पर काम कर रही है।"
+        ),
+        ("ru"): (
+            "Нам жаль, что проблема не была решена. Мы повторно открыли ваш запрос с "
+            "повышенным приоритетом, и наша команда уже занимается им."
+        ),
     }
     return templates.get(reply_language, templates["en"])
 
@@ -322,7 +336,7 @@ async def confirm_guest_task(
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("guest_id") != guest_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your task")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("verification") != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -362,7 +376,7 @@ async def report_guest_issue(
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("guest_id") != guest_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your task")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     if doc.get("verification") != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -375,15 +389,23 @@ async def report_guest_issue(
     new_reopen_count = int(doc.get("reopen_count", 0)) + 1
     exclude_id = doc.get("last_completed_by") or doc.get("assigned_to")
 
-    # Find a different staff member in the same department.
-    dept_staff = [
-        s async for s in db["staff"].find({"department": doc["department"]})
-        if str(s["_id"]) != exclude_id
-    ]
-    next_staff = dept_staff[0] if dept_staff else None
+    from app.staff_service import pick_ranked_staff_v2
+
+    picked = await pick_ranked_staff_v2(
+        db,
+        doc["department"],
+        now,
+        priority=next_priority,
+        exclude_ids={exclude_id} if exclude_id else set(),
+        preferred_language=await get_guest_reply_language_by_id(db, guest_id),
+    )
+    next_staff = picked[0] if picked else None
 
     update_fields: dict[str, Any] = {
-        "status": "assigned",
+        "status": "assigned" if picked else "queued",
+        "assigned_to": None,
+        "assigned_to_name": None,
+        "instruction": None,
         "priority": next_priority,
         "verification": "reopened",
         "verification_due_at": None,
@@ -414,6 +436,9 @@ async def report_guest_issue(
             }
         }
 
+    else:
+        update_fields["assigned_at"] = None
+
     if new_reopen_count >= 2:
         update_fields["escalated"] = True
 
@@ -429,8 +454,13 @@ async def report_guest_issue(
         action="task.reopened",
         task_id=task_id,
         status_before="completed",
-        status_after="assigned",
-        note=audit_note,
+        status_after=update_fields["status"],
+        note=audit_note
+        + (
+            f" · reassigned {next_staff['name']} {picked[1]}"
+            if picked
+            else " · queued, no replacement"
+        ),
     )
 
     if new_reopen_count >= 2:
@@ -546,7 +576,9 @@ async def apply_task_completion_side_effects(
     actor_role: str,
     actor_type: ActorType = "user",
 ) -> None:
-    """Decrement inventory atomically (flagging shortages/low-stock) and mark room clean on housekeeping completion."""
+    """Decrement inventory atomically (flagging shortages/low-stock) and mark room clean
+    on housekeeping completion.
+    """
     now = datetime.now(UTC)
     task_id = str(task_doc["_id"])
 
@@ -608,7 +640,14 @@ async def apply_task_completion_side_effects(
                 )
                 if updated_inv is None:
                     avail = int(matched.get("stock", 0))
-                    msg = f"Insufficient stock for '{matched['name']}': needed {qty}, available {avail}"
+                    msg = (
+                        "Insufficient stock for '"
+                        f"{matched['name']}"
+                        "': needed "
+                        f"{qty}"
+                        ", available "
+                        f"{avail}"
+                    )
                     await db["tasks"].update_one(
                         {"_id": task_doc["_id"]},
                         {"$set": {"inventory_shortage": True, "inventory_shortage_note": msg}},
@@ -646,9 +685,21 @@ async def apply_task_completion_side_effects(
                         task_id=task_id,
                         status_before=str(rem + qty),
                         status_after=str(rem),
-                        note=f"Consumed {qty} {updated_inv.get('unit', 'pcs')} of '{matched['name']}' (remaining {rem})",
+                        note=(
+                            "Consumed "
+                            f"{qty}"
+                            " "
+                            f"{updated_inv.get('unit', 'pcs')}"
+                            " of '"
+                            f"{matched['name']}"
+                            "' (remaining "
+                            f"{rem}"
+                            ")"
+                        ),
                     )
-                    threshold = int(updated_inv.get("low_threshold", updated_inv.get("min_threshold", 0)))
+                    threshold = int(
+                        updated_inv.get("low_threshold", updated_inv.get("min_threshold", 0))
+                    )
                     if rem <= threshold and not updated_inv.get("low_stock_alerted"):
                         flagged = await db["inventory"].find_one_and_update(
                             {"_id": updated_inv["_id"], "low_stock_alerted": {"$ne": True}},
@@ -661,7 +712,17 @@ async def apply_task_completion_side_effects(
                                     "item_id": str(updated_inv["_id"]),
                                     "room": task_doc.get("room") or "—",
                                     "guest_name": updated_inv["name"],
-                                    "summary": f"Low stock: {updated_inv['name']} ({rem} {updated_inv.get('unit', 'pcs')} left, threshold {threshold})",
+                                    ("summary"): (
+                                        "Low stock: "
+                                        f"{updated_inv['name']}"
+                                        " ("
+                                        f"{rem}"
+                                        " "
+                                        f"{updated_inv.get('unit', 'pcs')}"
+                                        " left, threshold "
+                                        f"{threshold}"
+                                        ")"
+                                    ),
                                     "acknowledged": False,
                                     "created_at": now,
                                 }

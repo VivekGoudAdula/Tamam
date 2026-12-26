@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Skeleton, Table } from "../ui";
@@ -26,6 +27,7 @@ const PAGE_SIZE = 20;
  * Manager Security tab listing flagged prompt-injection and policy security events.
  */
 export function SecurityTab() {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [data, setData] = useState<SecurityEventsResponse | null>(null);
   const [skip, setSkip] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -84,7 +86,7 @@ export function SecurityTab() {
           <Table>
             <thead className="sticky top-0 bg-sand text-muted">
               <tr>
-                <th className="px-3 py-2.5 font-medium">Time (Dubai)</th>
+                <th className="px-3 py-2.5 font-medium">Time ({zone})</th>
                 <th className="px-3 py-2.5 font-medium">Guest</th>
                 <th className="px-3 py-2.5 font-medium">Room</th>
                 <th className="px-3 py-2.5 font-medium">Rule</th>
@@ -95,7 +97,7 @@ export function SecurityTab() {
               {data.items.map((ev) => (
                 <tr key={ev.id} className="transition hover:bg-ivory">
                   <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-muted">
-                    {new Date(ev.created_at).toLocaleString("en-GB", { timeZone: "Asia/Dubai" })}
+                    {new Date(ev.created_at).toLocaleString("en-GB", { timeZone: zone })}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 font-medium text-ink">
                     {ev.guest_name}

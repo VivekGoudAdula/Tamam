@@ -73,13 +73,20 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await _drop_index_if_exists(db["inventory"], "hotel_id_1_item_1")
     await _drop_index_if_exists(db["reservations"], "booking_code_1")
 
-    # Replace sparse compound indexes with partialFilterExpression so null/missing keys don't collide per hotel.
+    # Replace sparse compound indexes with partialFilterExpression so null/missing keys don't
+    # collide per hotel.
     res_indexes = await db["reservations"].index_information()
-    if "hotel_id_1_booking_code_1" in res_indexes and "partialFilterExpression" not in res_indexes["hotel_id_1_booking_code_1"]:
+    if (
+        "hotel_id_1_booking_code_1" in res_indexes
+        and "partialFilterExpression" not in res_indexes["hotel_id_1_booking_code_1"]
+    ):
         await db["reservations"].drop_index("hotel_id_1_booking_code_1")
     for col_name in ("settings", "sandbox_meta"):
         col_indexes = await db[col_name].index_information()
-        if "hotel_id_1_key_1" in col_indexes and "partialFilterExpression" not in col_indexes["hotel_id_1_key_1"]:
+        if (
+            "hotel_id_1_key_1" in col_indexes
+            and "partialFilterExpression" not in col_indexes["hotel_id_1_key_1"]
+        ):
             await db[col_name].drop_index("hotel_id_1_key_1")
 
     # Platform collections
@@ -128,16 +135,30 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["payments"].create_index([("hotel_id", 1), ("created_at", -1)])
     await db["email_events"].create_index([("hotel_id", 1), ("booking_id", 1), ("created_at", -1)])
     await db["bookings"].create_index("manage_token_hash")
+    # A competing insert must conflict even when both readers saw the last room free.
+    await db["bookings"].create_index(
+        [("hotel_id", 1), ("room_number", 1), ("hold_dates", 1)],
+        unique=True,
+        partialFilterExpression={"status": "held", "hold_dates": {"$exists": True}},
+    )
     await db["table_bookings"].create_index([("hotel_id", 1), ("code", 1)], unique=True)
-    await db["table_bookings"].create_index([("hotel_id", 1), ("restaurant_id", 1), ("date", 1), ("time", 1)])
-    await db["table_bookings"].create_index([("hotel_id", 1), ("status", 1), ("request_expires_at", 1)])
-    await db["table_bookings"].create_index([("hotel_id", 1), ("session_id", 1), ("created_at", -1)])
+    await db["table_bookings"].create_index(
+        [("hotel_id", 1), ("restaurant_id", 1), ("date", 1), ("time", 1)]
+    )
+    await db["table_bookings"].create_index(
+        [("hotel_id", 1), ("status", 1), ("request_expires_at", 1)]
+    )
+    await db["table_bookings"].create_index(
+        [("hotel_id", 1), ("session_id", 1), ("created_at", -1)]
+    )
     await db["table_bookings"].create_index(
         "token_hash",
         unique=True,
         partialFilterExpression={"token_hash": {"$type": "string"}},
     )
-    await db["feedback_requests"].create_index([("hotel_id", 1), ("reservation_id", 1)], unique=True)
+    await db["feedback_requests"].create_index(
+        [("hotel_id", 1), ("reservation_id", 1)], unique=True
+    )
     await db["feedback_requests"].create_index([("hotel_id", 1), ("status", 1), ("created_at", -1)])
     await db["feedback_requests"].create_index(
         "token_hash",
@@ -149,11 +170,15 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
     await db["public_photos"].create_index([("hotel_id", 1), ("order", 1)])
     await db["concierge_sessions"].create_index([("hotel_id", 1), ("session_id", 1)], unique=True)
     await db["concierge_sessions"].create_index("updated_at", expireAfterSeconds=7 * 24 * 3600)
-    await db["concierge_messages"].create_index([("hotel_id", 1), ("session_id", 1), ("created_at", 1)])
+    await db["concierge_messages"].create_index(
+        [("hotel_id", 1), ("session_id", 1), ("created_at", 1)]
+    )
     await db["concierge_messages"].create_index("created_at", expireAfterSeconds=7 * 24 * 3600)
     await db["bookings"].create_index([("hotel_id", 1), ("code", 1)], unique=True)
     await db["bookings"].create_index([("hotel_id", 1), ("status", 1), ("hold_expires_at", 1)])
-    await db["bookings"].create_index([("hotel_id", 1), ("room_number", 1), ("check_in", 1), ("check_out", 1)])
+    await db["bookings"].create_index(
+        [("hotel_id", 1), ("room_number", 1), ("check_in", 1), ("check_out", 1)]
+    )
     await db["bookings"].create_index(
         "token_hash",
         unique=True,
@@ -165,7 +190,9 @@ async def ensure_all_indexes(db: AsyncDatabase) -> None:
         partialFilterExpression={"key": {"$type": "string"}},
     )
     await db["eval_runs"].create_index([("hotel_id", 1), ("started_at", -1)])
-    await db["staff_notifications"].create_index([("hotel_id", 1), ("staff_id", 1), ("created_at", -1)])
+    await db["staff_notifications"].create_index(
+        [("hotel_id", 1), ("staff_id", 1), ("created_at", -1)]
+    )
 
 
 async def get_hotel_by_id(db: AsyncDatabase, hotel_id: str) -> dict[str, Any] | None:
@@ -301,7 +328,7 @@ async def find_reservation_for_login(
     booking_code: str | None = None,
     hotel_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Look up a reservation for stay login (by _id or booking_code, optionally scoped to hotel_id)."""
+    "Look up a reservation for stay login (by _id or booking_code, optionally scoped to hotel_id)."
     if reservation_id:
         try:
             oid = ObjectId(reservation_id)

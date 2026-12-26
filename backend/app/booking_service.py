@@ -10,7 +10,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import HTTPException, status
 from pymongo.asynchronous.database import AsyncDatabase
-from pymongo.errors import OperationFailure
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from app.config import get_settings
 from app.hotel_setup_service import get_hotel_profile
@@ -63,10 +63,7 @@ def _format_policy_text(
 
     if free_hours <= 0:
         return f"Non-refundable once confirmed. {late_desc}"
-    return (
-        f"Free cancellation up to {free_hours} hours before check-in. "
-        f"{late_desc}"
-    )
+    return f"Free cancellation up to {free_hours} hours before check-in. {late_desc}"
 
 
 def _compute_hotel_deadline_utc(
@@ -152,8 +149,12 @@ def _serialize_booking(doc: dict[str, Any], *, mask_contact: bool = False) -> di
         "status": doc.get("status", "held"),
         "room_type": doc.get("room_type", ""),
         "room_number": doc.get("room_number", ""),
-        "check_in": doc["check_in"].date().isoformat() if isinstance(doc.get("check_in"), datetime) else str(doc.get("check_in") or ""),
-        "check_out": doc["check_out"].date().isoformat() if isinstance(doc.get("check_out"), datetime) else str(doc.get("check_out") or ""),
+        "check_in": doc["check_in"].date().isoformat()
+        if isinstance(doc.get("check_in"), datetime)
+        else str(doc.get("check_in") or ""),
+        "check_out": doc["check_out"].date().isoformat()
+        if isinstance(doc.get("check_out"), datetime)
+        else str(doc.get("check_out") or ""),
         "nights": int(doc.get("nights") or 1),
         "adults": int(doc.get("adults") or 1),
         "children": int(doc.get("children") or 0),
@@ -212,7 +213,9 @@ async def get_booking_settings(db: TenantDatabase) -> dict[str, Any]:
         ),
         "auto_approve_extensions": bool(doc.get("auto_approve_extensions", False)),
         "extension_payment_expiry_minutes": int(doc.get("extension_payment_expiry_minutes") or 120),
-        "early_departure_refund_policy": str(doc.get("early_departure_refund_policy") or "non_refundable"),
+        "early_departure_refund_policy": str(
+            doc.get("early_departure_refund_policy") or "non_refundable"
+        ),
         "early_departure_auto_refund": bool(doc.get("early_departure_auto_refund", False)),
     }
 
@@ -248,14 +251,16 @@ async def update_booking_settings(
             else 100.0
         ),
         "auto_approve_extensions": bool(payload.get("auto_approve_extensions", False)),
-        "extension_payment_expiry_minutes": int(payload.get("extension_payment_expiry_minutes") or 120),
-        "early_departure_refund_policy": str(payload.get("early_departure_refund_policy") or "non_refundable"),
+        "extension_payment_expiry_minutes": int(
+            payload.get("extension_payment_expiry_minutes") or 120
+        ),
+        "early_departure_refund_policy": str(
+            payload.get("early_departure_refund_policy") or "non_refundable"
+        ),
         "early_departure_auto_refund": bool(payload.get("early_departure_auto_refund", False)),
         "updated_at": datetime.now(UTC),
     }
-    await db["settings"].update_one(
-        {"key": "booking_settings"}, {"$set": update_doc}, upsert=True
-    )
+    await db["settings"].update_one({"key": "booking_settings"}, {"$set": update_doc}, upsert=True)
     await record_audit_event(
         db,
         actor_id=actor_id,
@@ -274,9 +279,11 @@ async def update_booking_settings(
 async def expire_stale_holds(db: TenantDatabase) -> int:
     """Release expired holds in bookings so they never block rooms."""
     now = datetime.now(UTC)
-    stale = await db["bookings"].find(
-        {"status": "held", "hold_expires_at": {"$lte": now}}
-    ).to_list(length=200)
+    stale = (
+        await db["bookings"]
+        .find({"status": "held", "hold_expires_at": {"$lte": now}})
+        .to_list(length=200)
+    )
     count = 0
     for doc in stale:
         res = await db["bookings"].update_one(
@@ -292,7 +299,13 @@ async def expire_stale_holds(db: TenantDatabase) -> int:
                 actor_type="system",
                 action="booking.expired",
                 task_id=str(doc["_id"]),
-                note=f"Hold {doc.get('code')} expired ({mask_email(str(doc.get('guest_email') or ''))})",
+                note=(
+                    "Hold "
+                    f"{doc.get('code')}"
+                    " expired ("
+                    f"{mask_email(str(doc.get('guest_email') or ''))}"
+                    ")"
+                ),
             )
     return count
 
@@ -309,37 +322,47 @@ async def _find_free_rooms_by_type(
 ) -> dict[str, list[str]]:
     """Return {room_type_name: [free_room_number, ...]} for [start_dt, end_dt)."""
     now = datetime.now(UTC)
-    rooms = await tdb["rooms"].find(
-        {"status": {"$nin": list(BLOCKING_ROOM_STATUSES)}},
-        session=session,
-    ).to_list(length=2000)
+    rooms = (
+        await tdb["rooms"]
+        .find(
+            {"status": {"$nin": list(BLOCKING_ROOM_STATUSES)}},
+            session=session,
+        )
+        .to_list(length=2000)
+    )
 
-    overlapping_res = await tdb["reservations"].find(
-        {
-            "status": {"$nin": list(NON_BLOCKING_RES_STATUSES)},
-            "check_in": {"$lt": end_dt},
-            "check_out": {"$gt": start_dt},
-        },
-        {"room_number": 1},
-        session=session,
-    ).to_list(length=2000)
+    overlapping_res = (
+        await tdb["reservations"]
+        .find(
+            {
+                "status": {"$nin": list(NON_BLOCKING_RES_STATUSES)},
+                "check_in": {"$lt": end_dt},
+                "check_out": {"$gt": start_dt},
+            },
+            {"room_number": 1},
+            session=session,
+        )
+        .to_list(length=2000)
+    )
 
-    overlapping_holds = await tdb["bookings"].find(
-        {
-            "status": "held",
-            "hold_expires_at": {"$gt": now},
-            "check_in": {"$lt": end_dt},
-            "check_out": {"$gt": start_dt},
-        },
-        {"room_number": 1},
-        session=session,
-    ).to_list(length=2000)
+    overlapping_holds = (
+        await tdb["bookings"]
+        .find(
+            {
+                "status": "held",
+                "hold_expires_at": {"$gt": now},
+                "check_in": {"$lt": end_dt},
+                "check_out": {"$gt": start_dt},
+            },
+            {"room_number": 1},
+            session=session,
+        )
+        .to_list(length=2000)
+    )
 
     blocked_numbers = {
         str(r.get("room_number")) for r in overlapping_res if r.get("room_number")
-    } | {
-        str(b.get("room_number")) for b in overlapping_holds if b.get("room_number")
-    }
+    } | {str(b.get("room_number")) for b in overlapping_holds if b.get("room_number")}
 
     free_by_type: dict[str, list[str]] = {}
     for rm in rooms:
@@ -350,6 +373,14 @@ async def _find_free_rooms_by_type(
     for rlist in free_by_type.values():
         rlist.sort()
     return free_by_type
+
+
+def _hotel_today(profile: dict[str, Any]) -> date:
+    try:
+        zone = ZoneInfo(profile.get("timezone") or "UTC")
+    except ZoneInfoNotFoundError:
+        zone = UTC
+    return datetime.now(zone).date()
 
 
 def _validate_search_dates(
@@ -379,7 +410,13 @@ def _validate_search_dates(
     if nights < settings["min_nights"] or nights > settings["max_nights"]:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Stay length must be between {settings['min_nights']} and {settings['max_nights']} nights.",
+            detail=(
+                "Stay length must be between "
+                f"{settings['min_nights']}"
+                " and "
+                f"{settings['max_nights']}"
+                " nights."
+            ),
         )
     if (ci - today).days > settings["max_days_ahead"]:
         raise HTTPException(
@@ -421,14 +458,16 @@ async def search_availability(
         adults,
         children,
         settings,
-        today_override=today_override,
+        today_override=today_override or _hotel_today(profile),
     )
     start_dt = _date_to_utc_dt(ci)
     end_dt = _date_to_utc_dt(co)
 
     free_by_type = await _find_free_rooms_by_type(tdb, start_dt, end_dt)
-    room_types = await tdb["room_types"].find({}, sort=[("nightly_rate", 1), ("rate_per_night", 1), ("name", 1)]).to_list(
-        length=100
+    room_types = (
+        await tdb["room_types"]
+        .find({}, sort=[("nightly_rate", 1), ("rate_per_night", 1), ("name", 1)])
+        .to_list(length=100)
     )
 
     total_guests = adults + children
@@ -436,7 +475,11 @@ async def search_availability(
     for rt in room_types:
         name = str(rt.get("name") or "")
         capacity = int(rt.get("capacity") or 2)
-        raw_rate = rt.get("nightly_rate") if rt.get("nightly_rate") is not None else rt.get("rate_per_night")
+        raw_rate = (
+            rt.get("nightly_rate")
+            if rt.get("nightly_rate") is not None
+            else rt.get("rate_per_night")
+        )
         rate = float(raw_rate or 0.0)
         free_count = len(free_by_type.get(name, []))
         fits = capacity >= total_guests
@@ -485,12 +528,18 @@ async def evaluate_room_preferences(
     session: Any = None,
 ) -> tuple[str, dict[str, str]]:
     """Pick the best-matching free room for requested preferences and report what can be honored."""
-    prefs = {k: bool(v) for k, v in (preferences or {}).items() if k in ("high_floor", "connecting", "accessible") and v}
+    prefs = {
+        k: bool(v)
+        for k, v in (preferences or {}).items()
+        if k in ("high_floor", "connecting", "accessible") and v
+    }
     if not free_numbers:
         return "", {}
-    room_docs = await tdb["rooms"].find(
-        {"number": {"$in": free_numbers}}, session=session
-    ).to_list(length=500)
+    room_docs = (
+        await tdb["rooms"]
+        .find({"number": {"$in": free_numbers}}, session=session)
+        .to_list(length=500)
+    )
     by_num = {str(r.get("number")): r for r in room_docs}
 
     def _score(num: str) -> tuple[int, dict[str, str]]:
@@ -556,6 +605,7 @@ async def create_booking_hold(
         int(payload["adults"]),
         int(payload["children"]),
         settings,
+        today_override=_hotel_today(profile),
     )
     start_dt = _date_to_utc_dt(ci)
     end_dt = _date_to_utc_dt(co)
@@ -605,7 +655,11 @@ async def create_booking_hold(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Selected room type cannot accommodate the requested guest count.",
         )
-    raw_rate = rt_doc.get("nightly_rate") if rt_doc.get("nightly_rate") is not None else rt_doc.get("rate_per_night")
+    raw_rate = (
+        rt_doc.get("nightly_rate")
+        if rt_doc.get("nightly_rate") is not None
+        else rt_doc.get("rate_per_night")
+    )
     nightly_rate = float(raw_rate or 0.0)
     if nightly_rate <= 0:
         raise HTTPException(
@@ -614,7 +668,7 @@ async def create_booking_hold(
         )
 
     price_snapshot = _compute_price_snapshot(nightly_rate, nights, currency, settings)
-    check_in_dt = _date_to_utc_dt(ci)
+    _date_to_utc_dt(ci)
     free_hours = int(settings["free_cancellation_hours"])
     late_rule = str(settings.get("late_cancellation_rule") or "no_refund")
     late_pct = float(settings.get("late_cancellation_percent") or 100.0)
@@ -664,6 +718,7 @@ async def create_booking_hold(
             "status": "held",
             "room_type": room_type_name,
             "room_number": picked_room,
+            "hold_dates": [start_dt + timedelta(days=i) for i in range(nights)],
             "check_in": start_dt,
             "check_out": end_dt,
             "nights": nights,
@@ -682,7 +737,12 @@ async def create_booking_hold(
             "created_at": now,
             "updated_at": now,
         }
-        res = await tdb["bookings"].insert_one(doc, session=session)
+        try:
+            res = await tdb["bookings"].insert_one(doc, session=session)
+        except DuplicateKeyError as exc:
+            if "hold_dates" not in (exc.details or {}).get("keyPattern", {}):
+                raise
+            raise HTTPException(409, "Room just taken. Please refresh availability.") from exc
         doc["_id"] = res.inserted_id
         return doc
 
@@ -705,7 +765,16 @@ async def create_booking_hold(
         actor_type="user",
         action="booking.held",
         task_id=str(booking_doc["_id"]),
-        note=f"Held {room_type_name} room {booking_doc['room_number']} ({code}) for {mask_email(email)}",
+        note=(
+            "Held "
+            f"{room_type_name}"
+            " room "
+            f"{booking_doc['room_number']}"
+            " ("
+            f"{code}"
+            ") for "
+            f"{mask_email(email)}"
+        ),
     )
     return {
         "booking": _serialize_booking(booking_doc),
@@ -773,7 +842,7 @@ async def get_public_booking_by_token(raw_db: AsyncDatabase, raw_token: str) -> 
 async def cancel_public_booking(
     raw_db: AsyncDatabase, raw_token: str, *, reason: str = ""
 ) -> dict[str, Any]:
-    """Idempotently cancel a held or confirmed booking, flagging late cancellation if past deadline."""
+    "Idempotently cancel a held or confirmed booking, flagging late cancellation if past deadline."
     doc, tdb, _ = await _resolve_booking_by_token(raw_db, raw_token)
     if doc["status"] == "cancelled":
         return await get_public_booking_by_token(raw_db, raw_token)
@@ -798,7 +867,8 @@ async def cancel_public_booking(
             "$set": {
                 "status": "cancelled",
                 "cancelled_at": now,
-                "cancel_reason": reason.strip() or ("Late cancellation by guest" if late else "Cancelled by guest"),
+                "cancel_reason": reason.strip()
+                or ("Late cancellation by guest" if late else "Cancelled by guest"),
                 "late_cancellation": late,
                 "updated_at": now,
             }
@@ -893,12 +963,18 @@ async def compute_refund_quote(
     currency = str((booking_doc.get("price_snapshot") or {}).get("currency") or "AED")
     if payment_doc and payment_doc.get("status") == "paid":
         paid_amount = max(
-            0.0, float(payment_doc.get("amount") or 0.0) - float(payment_doc.get("refunded_amount") or 0.0)
+            0.0,
+            float(payment_doc.get("amount") or 0.0)
+            - float(payment_doc.get("refunded_amount") or 0.0),
         )
         currency = str(payment_doc.get("currency") or currency)
 
     rule = str(policy.get("late_cancellation_rule") or "no_refund")
-    late_pct = float(policy.get("late_cancellation_percent") if policy.get("late_cancellation_percent") is not None else 100.0)
+    late_pct = float(
+        policy.get("late_cancellation_percent")
+        if policy.get("late_cancellation_percent") is not None
+        else 100.0
+    )
     nights = max(1, int(booking_doc.get("nights") or 1))
 
     if paid_amount <= 0:
@@ -963,7 +1039,9 @@ async def dispatch_booking_email(
     amount_paid_str = None
     payment_ref = None
     if payment_doc:
-        amount_paid_str = f"{payment_doc.get('currency', 'INR')} {float(payment_doc.get('amount') or 0):,.2f}"
+        amount_paid_str = (
+            f"{payment_doc.get('currency', 'INR')} {float(payment_doc.get('amount') or 0):,.2f}"
+        )
         payment_ref = str(payment_doc.get("provider_ref") or payment_doc.get("link_id") or "")
 
     ics_bytes = None
@@ -1033,7 +1111,7 @@ async def _resolve_booking_by_manage_token(
 
 
 async def get_manage_booking_payload(raw_db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
-    """Return full booking management summary, timeline, refund quote, and stay link for /b/:token."""
+    "Return full booking management summary, timeline, refund quote, and stay link for /b/:token."
     from app.payment_service import serialize_payment
 
     doc, tdb, hotel = await _resolve_booking_by_manage_token(raw_db, raw_token)
@@ -1078,8 +1156,16 @@ async def get_manage_booking_ics(raw_db: AsyncDatabase, raw_token: str) -> tuple
     doc, tdb, hotel = await _resolve_booking_by_manage_token(raw_db, raw_token)
     profile = await get_hotel_profile(tdb, hotel["id"])
     manage_url, _ = _get_or_create_manage_token_urls(doc, None)
-    ci_str = doc["check_in"].date().isoformat() if isinstance(doc.get("check_in"), datetime) else str(doc.get("check_in") or "")
-    co_str = doc["check_out"].date().isoformat() if isinstance(doc.get("check_out"), datetime) else str(doc.get("check_out") or "")
+    ci_str = (
+        doc["check_in"].date().isoformat()
+        if isinstance(doc.get("check_in"), datetime)
+        else str(doc.get("check_in") or "")
+    )
+    co_str = (
+        doc["check_out"].date().isoformat()
+        if isinstance(doc.get("check_out"), datetime)
+        else str(doc.get("check_out") or "")
+    )
     ics = build_ics_bytes(
         booking_code=str(doc.get("code") or ""),
         hotel_name=str(profile.get("name", hotel["name"])),
@@ -1119,7 +1205,9 @@ async def resend_manage_confirmation(raw_db: AsyncDatabase, raw_token: str) -> d
 async def cancel_manage_booking(
     raw_db: AsyncDatabase, raw_token: str, *, reason: str = ""
 ) -> dict[str, Any]:
-    """Idempotently cancel from /b/:token, compute policy refund, refund via adapter, and email guest."""
+    """Idempotently cancel from /b/:token, compute policy refund, refund via adapter, and
+    email guest.
+    """
     from app.payment_service import refund_booking_amount
 
     doc, tdb, hotel = await _resolve_booking_by_manage_token(raw_db, raw_token)
@@ -1144,7 +1232,8 @@ async def cancel_manage_booking(
             "$set": {
                 "status": "cancelled",
                 "cancelled_at": now,
-                "cancel_reason": reason.strip() or ("Late cancellation by guest" if late else "Cancelled by guest"),
+                "cancel_reason": reason.strip()
+                or ("Late cancellation by guest" if late else "Cancelled by guest"),
                 "late_cancellation": late,
                 "updated_at": now,
             }
@@ -1166,7 +1255,14 @@ async def cancel_manage_booking(
         actor_type="user",
         action="booking.cancelled",
         task_id=str(doc["_id"]),
-        note=f"Cancelled {doc['code']} via manage page (late={late}) for {mask_email(doc['guest_email'])}",
+        note=(
+            "Cancelled "
+            f"{doc['code']}"
+            " via manage page (late="
+            f"{late}"
+            ") for "
+            f"{mask_email(doc['guest_email'])}"
+        ),
     )
 
     refund_str: str | None = None
@@ -1232,9 +1328,13 @@ async def list_manager_bookings(
     if code:
         filt["code"] = {"$regex": code.strip(), "$options": "i"}
     if date_from:
-        filt.setdefault("check_in", {})["$gte"] = _date_to_utc_dt(_parse_iso_date(date_from, "date_from"))
+        filt.setdefault("check_in", {})["$gte"] = _date_to_utc_dt(
+            _parse_iso_date(date_from, "date_from")
+        )
     if date_to:
-        filt.setdefault("check_out", {})["$lte"] = _date_to_utc_dt(_parse_iso_date(date_to, "date_to"))
+        filt.setdefault("check_out", {})["$lte"] = _date_to_utc_dt(
+            _parse_iso_date(date_to, "date_to")
+        )
 
     docs = await tdb["bookings"].find(filt, sort=[("created_at", -1)]).to_list(length=300)
     return [_serialize_booking(d, mask_contact=True) for d in docs]
@@ -1246,9 +1346,11 @@ async def get_manager_booking_detail(tdb: TenantDatabase, booking_id: str) -> di
     doc = await tdb["bookings"].find_one({"_id": oid})
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
-    events = await tdb["audit_events"].find(
-        {"task_id": booking_id}, sort=[("timestamp", -1)]
-    ).to_list(length=50)
+    events = (
+        await tdb["audit_events"]
+        .find({"task_id": booking_id}, sort=[("timestamp", -1)])
+        .to_list(length=50)
+    )
     audit_trail = [
         {
             "id": str(ev["_id"]),
@@ -1259,9 +1361,11 @@ async def get_manager_booking_detail(tdb: TenantDatabase, booking_id: str) -> di
         }
         for ev in events
     ]
-    email_docs = await tdb["email_events"].find(
-        {"booking_id": booking_id}, sort=[("created_at", -1)]
-    ).to_list(length=50)
+    email_docs = (
+        await tdb["email_events"]
+        .find({"booking_id": booking_id}, sort=[("created_at", -1)])
+        .to_list(length=50)
+    )
     email_events = [
         {
             "id": str(em["_id"]),
@@ -1361,7 +1465,7 @@ async def manager_resend_booking_confirmation(
 async def manager_regenerate_booking_links(
     tdb: TenantDatabase, booking_id: str, *, actor_id: str
 ) -> dict[str, Any]:
-    """Rotate manage token and stay_nonce, invalidating all previous /b/:token and /s/:token links."""
+    "Rotate manage token and stay_nonce, invalidating all previous /b/:token and /s/:token links."
     oid = parse_object_id(booking_id, "Booking")
     doc = await tdb["bookings"].find_one({"_id": oid})
     if doc is None:
@@ -1452,7 +1556,16 @@ async def manager_cancel_booking(
         actor_type="user",
         action="booking.cancelled",
         task_id=booking_id,
-        note=f"Cancelled booking {doc['code']} (refund_choice={refund_choice}, {mask_email(doc['guest_email'])}): {reason.strip()}",
+        note=(
+            "Cancelled booking "
+            f"{doc['code']}"
+            " (refund_choice="
+            f"{refund_choice}"
+            ", "
+            f"{mask_email(doc['guest_email'])}"
+            "): "
+            f"{reason.strip()}"
+        ),
     )
 
     refund_str: str | None = None

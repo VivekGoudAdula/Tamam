@@ -2,7 +2,6 @@
 
 import csv
 import io
-import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -11,14 +10,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 
 from app.analytics import compute_analytics, get_metric_drilldown
 from app.config import get_settings
-from app.dependencies import ACTIVE_STAY_STATUSES, compute_stay_expiry, ensure_not_support_view, get_user_tenant_db, require_role
+from app.dependencies import (
+    ACTIVE_STAY_STATUSES,
+    compute_stay_expiry,
+    ensure_not_support_view,
+    get_user_tenant_db,
+    require_role,
+)
 from app.email_service import build_accept_invite_url, queue_invite_email
 from app.eval_runner import start_eval_run
 from app.platform import compute_user_invite_status, update_hotel_location_for_manager
 from app.policy import format_approval_chat_message, serialize_approval
 from app.safety import mask_email, mask_phone, redact_pii
 from app.sandbox import HOTEL_NAME, SANDBOX_COLLECTIONS, reset_sandbox_data
-from app.security import create_stay_qr_token, generate_invite_token
 from app.schemas import (
     ApprovalApproveRequest,
     ApprovalRejectRequest,
@@ -34,6 +38,7 @@ from app.schemas import (
     UserOut,
     VoiceSettingsUpdateRequest,
 )
+from app.security import create_stay_qr_token, generate_invite_token
 from app.staff_service import (
     DEFAULT_CAPACITY,
     compute_staff_availability,
@@ -49,7 +54,6 @@ from app.task_service import (
     parse_object_id,
     record_audit_event,
     serialize_audit,
-    set_room_status_audited,
 )
 
 router = APIRouter(prefix="/manager", tags=["manager"])
@@ -100,7 +104,7 @@ async def get_data_summary(current_user: ManagerUser) -> dict[str, Any]:
 
     meta = await db["sandbox_meta"].find_one({"key": "sandbox"})
     return {
-        "hotel_name": meta.get("hotel_name", HOTEL_NAME) if meta else HOTEL_NAME,
+        "hotel_name": current_user.hotel_name or HOTEL_NAME,
         "last_reset": meta.get("last_reset") if meta else None,
         "counts": counts,
     }
@@ -237,7 +241,17 @@ async def export_audit_csv(
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
-        ["timestamp", "task_id", "action", "actor_id", "actor_role", "actor_type", "status_before", "status_after", "note"]
+        [
+            "timestamp",
+            "task_id",
+            "action",
+            "actor_id",
+            "actor_role",
+            "actor_type",
+            "status_before",
+            "status_after",
+            "note",
+        ]
     )
     async for doc in cursor:
         ev = serialize_audit(doc)
@@ -339,7 +353,9 @@ async def approve_request(
         from app.platform import get_hotel_by_id
         from app.stay_modification_service import approve_extension_request
 
-        hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+        hotel_doc = (
+            await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
+        )
         await approve_extension_request(
             db,
             hotel_doc,
@@ -376,7 +392,9 @@ async def approve_request(
     if kind == "early_departure_refund" and details.get("booking_id"):
         from app.payment_service import refund_booking_amount
 
-        b_doc = await db["bookings"].find_one({"_id": parse_object_id(str(details["booking_id"]), "Booking")})
+        b_doc = await db["bookings"].find_one(
+            {"_id": parse_object_id(str(details["booking_id"]), "Booking")}
+        )
         if b_doc:
             await refund_booking_amount(
                 db,
@@ -465,7 +483,9 @@ async def reject_request(
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval not found")
     if doc["status"] != "pending":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Approval already {doc['status']}")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"Approval already {doc['status']}"
+        )
 
     reason = payload.reason.strip()
     now = datetime.now(UTC)
@@ -637,8 +657,10 @@ async def update_settings(
 async def list_simulation_staff(current_user: ManagerUser) -> list[dict[str, Any]]:
     """List staff members and their current simulated behavior."""
     db = get_user_tenant_db(current_user)
-    cursor = db["staff"].find({}, {"name": 1, "department": 1, "role": 1, "sim_behavior": 1}).sort(
-        [("department", 1), ("name", 1)]
+    cursor = (
+        db["staff"]
+        .find({}, {"name": 1, "department": 1, "role": 1, "sim_behavior": 1})
+        .sort([("department", 1), ("name", 1)])
     )
     return [
         {
@@ -725,7 +747,7 @@ async def read_analytics(
     from app.table_booking_service import get_covers_today_kpi
 
     db = get_user_tenant_db(current_user)
-    data = await compute_analytics(db, range_key)
+    data = await compute_analytics(db, range_key, current_user.hotel_timezone)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "")
     data["covers_today"] = await get_covers_today_kpi(db, hotel_doc)
     data["feedback_kpis"] = await get_feedback_kpi_summary(db)
@@ -740,7 +762,9 @@ async def read_analytics_drilldown(
 ) -> dict[str, Any]:
     """Return the exact tasks or events behind an analytics metric."""
     db = get_user_tenant_db(current_user)
-    return await get_metric_drilldown(db, metric=metric, range_key=range_key)
+    return await get_metric_drilldown(
+        db, metric=metric, range_key=range_key, zone=current_user.hotel_timezone
+    )
 
 
 @router.get("/agent-runs")
@@ -752,7 +776,14 @@ async def list_manager_agent_runs(
     """Return paginated guest agent runs with error_type for manager inspection."""
     db = get_user_tenant_db(current_user)
     total = await db["agent_runs"].count_documents({})
-    docs = await db["agent_runs"].find({}).sort("created_at", -1).skip(skip).limit(limit).to_list(length=limit)
+    docs = (
+        await db["agent_runs"]
+        .find({})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(length=limit)
+    )
     items = []
     for doc in docs:
         items.append(
@@ -769,7 +800,9 @@ async def list_manager_agent_runs(
                 "error": doc.get("error"),
                 "error_type": doc.get("error_type"),
                 "fallback_used": bool(doc.get("fallback_used", False)),
-                "created_at": doc["created_at"].isoformat() if isinstance(doc.get("created_at"), datetime) else str(doc.get("created_at") or ""),
+                "created_at": doc["created_at"].isoformat()
+                if isinstance(doc.get("created_at"), datetime)
+                else str(doc.get("created_at") or ""),
             }
         )
     return {"total": total, "skip": skip, "limit": limit, "items": items}
@@ -827,11 +860,18 @@ async def list_stay_access(current_user: ManagerUser) -> list[dict[str, Any]]:
         .limit(200)
     )
     items: list[dict[str, Any]] = []
+    profile = await db["settings"].find_one({"key": "hotel_profile"}) or {}
     async for doc in cursor:
         res_id = str(doc["_id"])
         stay_nonce = str(doc.get("stay_nonce") or res_id)
         stay_token = create_stay_qr_token(res_id, stay_nonce)
-        expires_at = compute_stay_expiry(doc["check_out"])
+        expires_at = compute_stay_expiry(
+            doc["check_out"],
+            current_user.hotel_timezone,
+            (profile.get("check_out_time") or "12:00")
+            if doc.get("source") == "public_booking"
+            else None,
+        )
         items.append(
             {
                 "id": res_id,
@@ -864,9 +904,7 @@ async def list_team(current_user: ManagerUser) -> dict[str, Any]:
     current_shift_emails: set[str] = set()
     async for s in db["shifts"].find({"date": {"$gte": today_iso}}).sort("date", 1):
         email = s.get("staff_email", "")
-        one_off_by_email.setdefault(email, []).append(
-            {"date": s["date"], "shift": s["shift"]}
-        )
+        one_off_by_email.setdefault(email, []).append({"date": s["date"], "shift": s["shift"]})
         if s["date"] == today_iso and s["shift"] == shift_name:
             current_shift_emails.add(email)
 
@@ -907,7 +945,9 @@ async def list_team(current_user: ManagerUser) -> dict[str, Any]:
                 "availability": availability,
                 "weekly_shifts": doc.get("weekly_shifts") or {},
                 "one_off_shifts": one_off_by_email.get(email, []),
-                "status": compute_user_invite_status(user_doc) if user_doc else ("active" if doc.get("active", True) else "deactivated"),
+                "status": compute_user_invite_status(user_doc)
+                if user_doc
+                else ("active" if doc.get("active", True) else "deactivated"),
                 "invite_sent_at": (
                     user_doc["invite_sent_at"].isoformat()
                     if user_doc and isinstance(user_doc.get("invite_sent_at"), datetime)
@@ -992,7 +1032,9 @@ async def create_team_member(
         purpose="invite",
     )
     if email_status == "not_configured":
-        await db["users"].update_one({"_id": user_res.inserted_id}, {"$set": {"email_status": "not_configured"}})
+        await db["users"].update_one(
+            {"_id": user_res.inserted_id}, {"$set": {"email_status": "not_configured"}}
+        )
 
     masked = mask_email(email)
     await record_audit_event(
@@ -1271,7 +1313,9 @@ async def resend_team_member_invite(
         purpose="invite",
     )
     if email_status == "not_configured":
-        await db["users"].update_one({"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}})
+        await db["users"].update_one(
+            {"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}}
+        )
 
     masked = mask_email(staff_doc["email"])
     await record_audit_event(
@@ -1338,7 +1382,9 @@ async def reset_team_member_password(
         purpose="reset",
     )
     if email_status == "not_configured":
-        await db["users"].update_one({"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}})
+        await db["users"].update_one(
+            {"_id": user_doc["_id"]}, {"$set": {"email_status": "not_configured"}}
+        )
 
     masked = mask_email(staff_doc["email"])
     await record_audit_event(
@@ -1392,9 +1438,7 @@ async def sync_hotel_location(
 
 
 @router.post("/reservations/{reservation_id}/checkout")
-async def checkout_reservation(
-    reservation_id: str, current_user: ManagerUser
-) -> dict[str, Any]:
+async def checkout_reservation(reservation_id: str, current_user: ManagerUser) -> dict[str, Any]:
     """Check out a guest reservation and mark the room dirty (audited)."""
     ensure_not_support_view(current_user)
     db = get_user_tenant_db(current_user)
@@ -1403,11 +1447,17 @@ async def checkout_reservation(
     if res_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reservation not found")
 
+    from app.checkout_feedback_service import perform_checkout
+    from app.db import db_manager
+    from app.platform import get_hotel_by_id
+
     prev_status = res_doc.get("status")
-    await db["reservations"].update_one(
-        {"_id": oid},
-        {"$set": {"status": "checked_out", "checked_out_at": datetime.now(UTC)}},
+    hotel = await get_hotel_by_id(db_manager.get_database(), db.hotel_id)
+    result = await perform_checkout(
+        db, hotel or {}, res_doc, source="manager", actor_id=current_user.id, actor_role="manager"
     )
+    if result.get("already_checked_out"):
+        return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
     await record_audit_event(
         db,
         actor_id=current_user.id,
@@ -1418,17 +1468,6 @@ async def checkout_reservation(
         status_after="checked_out",
         note=f"Checked out room {res_doc.get('room_number', '—')}",
     )
-    if res_doc.get("room_number"):
-        await set_room_status_audited(
-            db,
-            room_number=str(res_doc["room_number"]),
-            new_status="dirty",
-            actor_id=current_user.id,
-            actor_role="manager",
-            actor_type="user",
-            reason="Guest checkout",
-            task_id=reservation_id,
-        )
     return {"ok": True, "reservation_id": reservation_id, "status": "checked_out"}
 
 
@@ -1463,8 +1502,12 @@ async def list_manager_voice_calls(current_user: ManagerUser) -> dict[str, Any]:
                 "time_to_first_audio_ms": d.get("time_to_first_audio_ms"),
                 "summary": d.get("summary"),
                 "transcript": d.get("transcript", []),
-                "started_at": d["started_at"].isoformat() if isinstance(d.get("started_at"), datetime) else None,
-                "ended_at": d["ended_at"].isoformat() if isinstance(d.get("ended_at"), datetime) else None,
+                "started_at": d["started_at"].isoformat()
+                if isinstance(d.get("started_at"), datetime)
+                else None,
+                "ended_at": d["ended_at"].isoformat()
+                if isinstance(d.get("ended_at"), datetime)
+                else None,
             }
         )
     from app.callback_service import serialize_callback_request
@@ -1481,7 +1524,9 @@ async def list_manager_voice_calls(current_user: ManagerUser) -> dict[str, Any]:
                 "id": str(x["_id"]),
                 "phone_masked": x.get("phone_masked", ""),
                 "reason": x.get("reason", ""),
-                "created_at": x["created_at"].isoformat() if isinstance(x.get("created_at"), datetime) else None,
+                "created_at": x["created_at"].isoformat()
+                if isinstance(x.get("created_at"), datetime)
+                else None,
             }
             for x in dnc_docs
         ],
@@ -1556,7 +1601,9 @@ async def trigger_manager_voice_callback(call_id: str, current_user: ManagerUser
 
 @router.get("/voice/outbox")
 async def list_manager_voice_outbox(current_user: ManagerUser) -> list[dict[str, Any]]:
-    """List SMS/email links generated during voice calls (including undelivered queued_for_desk links)."""
+    """List SMS/email links generated during voice calls (including undelivered
+    queued_for_desk links).
+    """
     db = get_user_tenant_db(current_user)
     docs = await db["voice_outbox"].find({}).sort("created_at", -1).to_list(length=200)
     return [
@@ -1569,7 +1616,9 @@ async def list_manager_voice_outbox(current_user: ManagerUser) -> list[dict[str,
             "summary": d.get("summary", ""),
             "status": d.get("status", "queued_for_desk"),
             "provider": d.get("provider", ""),
-            "created_at": d["created_at"].isoformat() if isinstance(d.get("created_at"), datetime) else None,
+            "created_at": d["created_at"].isoformat()
+            if isinstance(d.get("created_at"), datetime)
+            else None,
         }
         for d in docs
     ]
@@ -1597,4 +1646,3 @@ async def mark_voice_outbox_sent(outbox_id: str, current_user: ManagerUser) -> d
         task_id=outbox_id,
     )
     return {"ok": True, "id": outbox_id, "status": "sent_by_desk"}
-
