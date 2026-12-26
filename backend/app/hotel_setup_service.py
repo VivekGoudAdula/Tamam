@@ -1,4 +1,6 @@
-"""Tenant-scoped hotel setup service: profile, rooms, room types, restaurants, slots, inventory, SLA, rules, info base, CSV import."""
+"""Tenant-scoped hotel setup service: profile, rooms, room types, restaurants, slots,
+inventory, SLA, rules, info base, CSV import.
+"""
 
 import csv
 import io
@@ -6,7 +8,6 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from bson import ObjectId
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps
 
@@ -96,15 +97,42 @@ async def get_setup_checklist(db: TenantDatabase, hotel_id: str) -> dict[str, An
     staff_count = await db["users"].count_documents({"role": "staff", "active": {"$ne": False}})
     info_count = await db["hotel_info"].count_documents({})
 
-    profile_done = bool(profile.get("name")) and bool(profile.get("address") or profile.get("phone"))
+    profile_done = bool(profile.get("name")) and bool(
+        profile.get("address") or profile.get("phone")
+    )
     items = [
-        {"key": "profile", "label": "Hotel profile & emergency numbers", "done": profile_done, "count": 1 if profile_done else 0},
-        {"key": "room_types", "label": "Room types", "done": room_types_count > 0, "count": room_types_count},
+        {
+            "key": "profile",
+            "label": "Hotel profile & emergency numbers",
+            "done": profile_done,
+            "count": 1 if profile_done else 0,
+        },
+        {
+            "key": "room_types",
+            "label": "Room types",
+            "done": room_types_count > 0,
+            "count": room_types_count,
+        },
         {"key": "rooms", "label": "Rooms", "done": rooms_count > 0, "count": rooms_count},
-        {"key": "restaurants", "label": "Restaurants & dining slots", "done": restaurants_count > 0, "count": restaurants_count},
-        {"key": "inventory", "label": "Inventory items", "done": inventory_count > 0, "count": inventory_count},
+        {
+            "key": "restaurants",
+            "label": "Restaurants & dining slots",
+            "done": restaurants_count > 0,
+            "count": restaurants_count,
+        },
+        {
+            "key": "inventory",
+            "label": "Inventory items",
+            "done": inventory_count > 0,
+            "count": inventory_count,
+        },
         {"key": "staff", "label": "Team & staff", "done": staff_count > 0, "count": staff_count},
-        {"key": "hotel_info", "label": "Hotel info base (FAQs)", "done": info_count > 0, "count": info_count},
+        {
+            "key": "hotel_info",
+            "label": "Hotel info base (FAQs)",
+            "done": info_count > 0,
+            "count": info_count,
+        },
     ]
     completed = sum(1 for item in items if item["done"])
     return {"completed": completed, "total": len(items), "items": items}
@@ -145,7 +173,8 @@ async def get_hotel_profile(db: TenantDatabase, hotel_id: str) -> dict[str, Any]
         "check_out_time": settings_doc.get("check_out_time", "12:00"),
         "currency": hotel.get("currency", "AED"),
         "languages": languages,
-        "default_reply_language": settings_doc.get("default_reply_language") or (languages[0] if languages else "en"),
+        "default_reply_language": settings_doc.get("default_reply_language")
+        or (languages[0] if languages else "en"),
         "emergency_numbers": emergency,
     }
 
@@ -164,7 +193,9 @@ async def update_hotel_profile(
     _parse_hhmm(payload["check_out_time"])
     languages = [lang.strip().lower() for lang in payload["languages"] if lang.strip()]
     if not languages:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one language is required")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="At least one language is required"
+        )
 
     default_lang = payload["default_reply_language"].strip().lower()
     if default_lang not in languages:
@@ -252,10 +283,16 @@ async def list_room_types(db: TenantDatabase) -> list[dict[str, Any]]:
     return [_serialize(d) for d in docs]
 
 
-async def create_room_type(db: TenantDatabase, payload: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+async def create_room_type(
+    db: TenantDatabase, payload: dict[str, Any], *, actor_id: str
+) -> dict[str, Any]:
     name = payload["name"].strip()
-    if await db["room_types"].find_one({"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Room type name already exists")
+    if await db["room_types"].find_one(
+        {"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Room type name already exists"
+        )
     now = datetime.now(UTC)
     doc = {
         "name": name,
@@ -293,7 +330,9 @@ async def update_room_type(
         {"_id": {"$ne": oid}, "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}
     )
     if dup is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Room type name already exists")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Room type name already exists"
+        )
 
     await db["room_types"].update_one(
         {"_id": oid},
@@ -421,10 +460,14 @@ async def list_rooms(db: TenantDatabase) -> list[dict[str, Any]]:
     return [_serialize(d) for d in docs]
 
 
-async def create_room(db: TenantDatabase, payload: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+async def create_room(
+    db: TenantDatabase, payload: dict[str, Any], *, actor_id: str
+) -> dict[str, Any]:
     number = payload["number"].strip()
     if await db["rooms"].find_one({"number": number}):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Room {number} already exists")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"Room {number} already exists"
+        )
     doc = {
         "number": number,
         "floor": int(payload["floor"]),
@@ -454,9 +497,14 @@ async def create_rooms_range(
     f_end = int(payload["floor_end"])
     per_floor = int(payload["rooms_per_floor"])
     if f_end < f_start:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End floor must be >= start floor")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="End floor must be >= start floor"
+        )
     if (f_end - f_start + 1) * per_floor > 500:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot create more than 500 rooms at once")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot create more than 500 rooms at once",
+        )
 
     existing_docs = await db["rooms"].find({}, {"number": 1}).to_list(length=5000)
     existing_numbers = {str(d["number"]) for d in existing_docs}
@@ -490,7 +538,19 @@ async def create_rooms_range(
         actor_type="user",
         action="hotel_setup.rooms_bulk_created",
         task_id=db.hotel_id,
-        note=f"Added {len(to_insert)} rooms (floors {f_start}-{f_end}, {per_floor}/floor; skipped {len(skipped)})",
+        note=(
+            "Added "
+            f"{len(to_insert)}"
+            " rooms (floors "
+            f"{f_start}"
+            "-"
+            f"{f_end}"
+            ", "
+            f"{per_floor}"
+            "/floor; skipped "
+            f"{len(skipped)}"
+            ")"
+        ),
     )
     return {"created": len(to_insert), "skipped": skipped}
 
@@ -507,7 +567,9 @@ async def update_room(
     if payload.get("number") is not None:
         num = payload["number"].strip()
         if num != existing["number"] and await db["rooms"].find_one({"number": num}):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Room {num} already exists")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"Room {num} already exists"
+            )
         updates["number"] = num
     if payload.get("floor") is not None:
         updates["floor"] = int(payload["floor"])
@@ -649,7 +711,9 @@ async def create_restaurant(
     name = payload["name"].strip()
     slug = _slugify(name)
     if await db["restaurants"].find_one({"slug": slug}):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Restaurant with this name already exists")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Restaurant with this name already exists"
+        )
     hours = _normalize_opening_hours(payload.get("opening_hours"))
     doc = {
         "name": name,
@@ -760,7 +824,9 @@ async def update_slot(
             actor_type="user",
             action="hotel_setup.slot_updated",
             task_id=slot_id,
-            note=f"Updated slot {existing['restaurant_name']} {existing['date']} {existing['time']}",
+            note=(
+                f"Updated slot {existing['restaurant_name']} {existing['date']} {existing['time']}"
+            ),
         )
     updated = await db["slots"].find_one({"_id": oid})
     return _serialize(updated)
@@ -779,8 +845,12 @@ async def create_inventory_item(
 ) -> dict[str, Any]:
     name = payload["name"].strip()
     sku = _sku_from_name(name)
-    if await db["inventory"].find_one({"$or": [{"sku": sku}, {"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}]}):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Inventory item '{name}' already exists")
+    if await db["inventory"].find_one(
+        {"$or": [{"sku": sku}, {"name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}]}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"Inventory item '{name}' already exists"
+        )
     doc = {
         "sku": sku,
         "name": name,
@@ -812,7 +882,9 @@ async def update_inventory_item(
     oid = parse_object_id(item_id, "Inventory")
     existing = await db["inventory"].find_one({"_id": oid})
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found"
+        )
     updates: dict[str, Any] = {}
     if payload.get("name") is not None:
         updates["name"] = payload["name"].strip()
@@ -846,7 +918,9 @@ async def restock_inventory_item(
     oid = parse_object_id(item_id, "Inventory")
     existing = await db["inventory"].find_one({"_id": oid})
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found"
+        )
     new_stock = int(existing.get("stock", 0)) + int(amount)
     threshold = int(existing.get("low_threshold", existing.get("min_threshold", 0)))
     updates: dict[str, Any] = {"stock": new_stock, "updated_at": datetime.now(UTC)}
@@ -860,7 +934,15 @@ async def restock_inventory_item(
         actor_type="user",
         action="inventory.restocked",
         task_id=item_id,
-        note=f"Restocked '{existing['name']}' +{amount} -> {new_stock}{f' ({note})' if note else ''}",
+        note=(
+            "Restocked '"
+            f"{existing['name']}"
+            "' +"
+            f"{amount}"
+            " -> "
+            f"{new_stock}"
+            f"{(f' ({note})' if note else '')}"
+        ),
     )
     updated = await db["inventory"].find_one({"_id": oid})
     return _serialize(updated)
@@ -870,14 +952,20 @@ async def adjust_inventory_item(
     db: TenantDatabase, item_id: str, delta: int, reason: str, *, actor_id: str
 ) -> dict[str, Any]:
     if delta == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Adjustment delta cannot be 0")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Adjustment delta cannot be 0"
+        )
     oid = parse_object_id(item_id, "Inventory")
     existing = await db["inventory"].find_one({"_id": oid})
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Inventory item not found"
+        )
     new_stock = int(existing.get("stock", 0)) + int(delta)
     if new_stock < 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Stock cannot go below 0")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Stock cannot go below 0"
+        )
     threshold = int(existing.get("low_threshold", existing.get("min_threshold", 0)))
     updates: dict[str, Any] = {"stock": new_stock, "updated_at": datetime.now(UTC)}
     if new_stock > threshold:
@@ -903,7 +991,9 @@ async def get_departments_config(db: TenantDatabase) -> dict[str, Any]:
     """Return per-department SLA targets and staff capacities."""
     sla_doc = await db["settings"].find_one({"key": "departments_sla"}) or {}
     cap_doc = await db["settings"].find_one({"key": "department_capacities"}) or {}
-    stored_depts = sla_doc.get("departments") if isinstance(sla_doc.get("departments"), dict) else {}
+    stored_depts = (
+        sla_doc.get("departments") if isinstance(sla_doc.get("departments"), dict) else {}
+    )
     stored_caps = cap_doc.get("capacities") if isinstance(cap_doc.get("capacities"), dict) else {}
 
     result: dict[str, Any] = {}
@@ -913,8 +1003,16 @@ async def get_departments_config(db: TenantDatabase) -> dict[str, Any]:
         result[dept] = {
             "sla": {
                 prio: {
-                    "acknowledge_minutes": int(sla.get(prio, {}).get("acknowledge_minutes", DEFAULT_PRIORITY_SLA[prio]["acknowledge_minutes"])),
-                    "complete_minutes": int(sla.get(prio, {}).get("complete_minutes", DEFAULT_PRIORITY_SLA[prio]["complete_minutes"])),
+                    "acknowledge_minutes": int(
+                        sla.get(prio, {}).get(
+                            "acknowledge_minutes", DEFAULT_PRIORITY_SLA[prio]["acknowledge_minutes"]
+                        )
+                    ),
+                    "complete_minutes": int(
+                        sla.get(prio, {}).get(
+                            "complete_minutes", DEFAULT_PRIORITY_SLA[prio]["complete_minutes"]
+                        )
+                    ),
                 }
                 for prio in ("low", "normal", "high", "urgent")
             },
@@ -929,12 +1027,24 @@ async def update_departments_config(
     capacities = {dept: int(cfg["staff_capacity"]) for dept, cfg in departments.items()}
     await db["settings"].update_one(
         {"key": "departments_sla"},
-        {"$set": {"key": "departments_sla", "departments": departments, "updated_at": datetime.now(UTC)}},
+        {
+            "$set": {
+                "key": "departments_sla",
+                "departments": departments,
+                "updated_at": datetime.now(UTC),
+            }
+        },
         upsert=True,
     )
     await db["settings"].update_one(
         {"key": "department_capacities"},
-        {"$set": {"key": "department_capacities", "capacities": capacities, "updated_at": datetime.now(UTC)}},
+        {
+            "$set": {
+                "key": "department_capacities",
+                "capacities": capacities,
+                "updated_at": datetime.now(UTC),
+            }
+        },
         upsert=True,
     )
     await record_audit_event(
@@ -1026,7 +1136,9 @@ async def update_hotel_info(
     oid = parse_object_id(entry_id, "HotelInfo")
     existing = await db["hotel_info"].find_one({"_id": oid})
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel info entry not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Hotel info entry not found"
+        )
     await db["hotel_info"].update_one(
         {"_id": oid},
         {
@@ -1056,7 +1168,9 @@ async def delete_hotel_info(db: TenantDatabase, entry_id: str, *, actor_id: str)
     oid = parse_object_id(entry_id, "HotelInfo")
     existing = await db["hotel_info"].find_one({"_id": oid})
     if existing is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel info entry not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Hotel info entry not found"
+        )
     await db["hotel_info"].delete_one({"_id": oid})
     await record_audit_event(
         db,
@@ -1074,7 +1188,9 @@ async def delete_hotel_info(db: TenantDatabase, entry_id: str, *, actor_id: str)
 
 async def preview_rooms_csv(db: TenantDatabase, csv_text: str) -> dict[str, Any]:
     reader = csv.DictReader(io.StringIO(csv_text.strip()))
-    existing = {str(d["number"]) for d in await db["rooms"].find({}, {"number": 1}).to_list(length=5000)}
+    existing = {
+        str(d["number"]) for d in await db["rooms"].find({}, {"number": 1}).to_list(length=5000)
+    }
     seen: set[str] = set()
     valid_rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -1123,7 +1239,9 @@ async def preview_rooms_csv(db: TenantDatabase, csv_text: str) -> dict[str, Any]
 async def commit_rooms_csv(
     db: TenantDatabase, rows: list[dict[str, Any]], *, actor_id: str
 ) -> dict[str, Any]:
-    existing = {str(d["number"]) for d in await db["rooms"].find({}, {"number": 1}).to_list(length=5000)}
+    existing = {
+        str(d["number"]) for d in await db["rooms"].find({}, {"number": 1}).to_list(length=5000)
+    }
     now = datetime.now(UTC)
     docs: list[dict[str, Any]] = []
     for row in rows:

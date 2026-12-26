@@ -204,7 +204,9 @@ class HotelCreateRequest(BaseModel):
     """Payload for POST /platform/hotels."""
 
     name: str = Field(min_length=2, max_length=120)
-    slug: str | None = Field(default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    slug: str | None = Field(
+        default=None, min_length=2, max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    )
     city: str = Field(default="", max_length=80)
     country: str = Field(default="", max_length=80)
     timezone: str = Field(default="Asia/Dubai", min_length=2, max_length=64)
@@ -426,7 +428,9 @@ class CsvImportCommitRequest(BaseModel):
 class RoomLiveStatusRequest(BaseModel):
     """Payload for PATCH /tasks/rooms/{room_number}/status."""
 
-    status: Literal["clean", "dirty", "occupied", "out_of_order", "available", "maintenance", "inactive"]
+    status: Literal[
+        "clean", "dirty", "occupied", "out_of_order", "available", "maintenance", "inactive"
+    ]
     reason: str | None = Field(default=None, max_length=300)
 
 
@@ -500,7 +504,9 @@ class BookingSettingsUpdateRequest(BaseModel):
     max_days_ahead: int = Field(default=365, ge=1, le=730)
     max_adults: int = Field(default=6, ge=1, le=20)
     max_children: int = Field(default=4, ge=0, le=20)
-    late_cancellation_rule: Literal["no_refund", "first_night_retained", "percentage_retained"] = "no_refund"
+    late_cancellation_rule: Literal["no_refund", "first_night_retained", "percentage_retained"] = (
+        "no_refund"
+    )
     late_cancellation_percent: float = Field(default=100.0, ge=0.0, le=100.0)
     auto_approve_extensions: bool = False
     extension_payment_expiry_minutes: int = Field(default=120, ge=15, le=1440)
@@ -716,18 +722,28 @@ class VoiceSettingsUpdateRequest(BaseModel):
     bolna_agent_id: str = Field(default="", max_length=120)
     dialed_number: str = Field(default="", max_length=40)
     enabled_languages: list[str] = Field(default_factory=lambda: ["en", "hi"], max_length=10)
-    allowed_countries: list[str] = Field(default_factory=lambda: ["AE", "IN", "US", "GB"], max_length=30)
+    allowed_countries: list[str] = Field(
+        default_factory=lambda: ["AE", "IN", "US", "GB"], max_length=30
+    )
     transfer_number: str = Field(default="", max_length=40)
     after_hours_message: str = Field(
-        default="Our phone assistant calls between 08:00 and 21:00 hotel time. Please message us in chat anytime.",
+        default=(
+            "Our phone assistant calls between 08:00 and 21:00 hotel time. Please message "
+            "us in chat anytime."
+        ),
         max_length=400,
     )
     disclosure_text: str = Field(
-        default="An AI assistant will call this number. The call may be transcribed. You can say stop at any time.",
+        default=(
+            "An AI assistant will call this number. The call may be transcribed. You can "
+            "say stop at any time."
+        ),
         max_length=300,
     )
     recording_note: str = Field(
-        default="Audio is handled by the telephony provider; Tamam stores only redacted transcripts.",
+        default=(
+            "Audio is handled by the telephony provider; Tamam stores only redacted transcripts."
+        ),
         max_length=300,
     )
     monthly_minutes_cap: int = Field(default=500, ge=10, le=50000)

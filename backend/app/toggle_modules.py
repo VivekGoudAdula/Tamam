@@ -5,14 +5,21 @@ import asyncio
 from datetime import UTC, datetime
 
 from app.db import db_manager
-from app.platform import DEFAULT_HOTEL_SLUG, get_hotel_by_slug, record_platform_audit, resolve_hotel_modules
+from app.platform import (
+    DEFAULT_HOTEL_SLUG,
+    get_hotel_by_slug,
+    record_platform_audit,
+    resolve_hotel_modules,
+)
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Toggle Tamam modules for a hotel slug.")
     parser.add_argument("--slug", default=DEFAULT_HOTEL_SLUG, help="Hotel slug")
     parser.add_argument("--enable-all", action="store_true", help="Enable all optional modules")
-    parser.add_argument("--disable-all", action="store_true", help="Disable all optional modules (core stays on)")
+    parser.add_argument(
+        "--disable-all", action="store_true", help="Disable all optional modules (core stays on)"
+    )
     args = parser.parse_args()
 
     await db_manager.connect()

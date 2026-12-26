@@ -1,4 +1,6 @@
-"""Bolna voice gateway routes: token-scoped /voice/turn/{voice_token} and /voice/events/{voice_token}."""
+"""Bolna voice gateway routes: token-scoped /voice/turn/{voice_token} and
+/voice/events/{voice_token}.
+"""
 
 import asyncio
 import hmac
@@ -67,19 +69,29 @@ async def voice_turn_by_token(
     hotel_doc, tdb, voice_settings = await resolve_hotel_from_voice_token(raw_db, voice_token)
     if not get_settings().voice_enabled or not get_settings().bolna_api_key.strip():
         return VoiceTurnResponse(
-            speak="Voice assistance is currently unavailable. Please contact the front desk or use our online chat.",
+            speak=(
+                "Voice assistance is currently unavailable. Please contact the front desk "
+                "or use our online chat."
+            ),
             end_call=True,
         )
 
     raw_param = payload.get("param")
     if isinstance(raw_param, str):
         import json as _json
+
         try:
             raw_param = _json.loads(raw_param)
         except Exception:
             raw_param = payload
     params = raw_param if isinstance(raw_param, dict) else payload
-    exec_id = str(params.get("execution_id") or params.get("call_id") or payload.get("execution_id") or payload.get("call_id") or "call").strip()
+    exec_id = str(
+        params.get("execution_id")
+        or params.get("call_id")
+        or payload.get("execution_id")
+        or payload.get("call_id")
+        or "call"
+    ).strip()
     caller_num = str(
         params.get("caller_number")
         or params.get("user_number")
@@ -91,7 +103,9 @@ async def voice_turn_by_token(
     ).strip()
     utterance = str(params.get("utterance") or payload.get("utterance") or "").strip()
     language = str(params.get("language") or payload.get("language") or "en").strip()
-    cb_token = str(params.get("callback_token") or payload.get("callback_token") or "").strip() or None
+    cb_token = (
+        str(params.get("callback_token") or payload.get("callback_token") or "").strip() or None
+    )
 
     res = await handle_voice_turn(
         raw_db,
@@ -116,9 +130,7 @@ async def voice_events_by_token(
     _verify_bolna_ip(request)
     raw_db = db_manager.get_database()
     hotel_doc, tdb, _vs = await resolve_hotel_from_voice_token(raw_db, voice_token)
-    asyncio.create_task(
-        handle_bolna_event(raw_db, hotel_doc=hotel_doc, db=tdb, payload=payload)
-    )
+    asyncio.create_task(handle_bolna_event(raw_db, hotel_doc=hotel_doc, db=tdb, payload=payload))
     return {"status": "accepted"}
 
 

@@ -41,11 +41,18 @@ async def _bolna_request(
                     try:
                         err_json = resp.json()
                         if isinstance(err_json, dict):
-                            detail = str(err_json.get("message") or err_json.get("detail") or err_json.get("error") or "")
+                            detail = str(
+                                err_json.get("message")
+                                or err_json.get("detail")
+                                or err_json.get("error")
+                                or ""
+                            )
                     except Exception:
                         detail = resp.text[:200]
                     detail = detail.strip()[:200]
-                    raise BolnaClientError(f"Bolna HTTP {resp.status_code}" + (f": {detail}" if detail else ""))
+                    raise BolnaClientError(
+                        f"Bolna HTTP {resp.status_code}" + (f": {detail}" if detail else "")
+                    )
                 data = resp.json()
                 return data if isinstance(data, dict) else {"data": data}
             except httpx.HTTPError as exc:
@@ -61,7 +68,12 @@ async def get_account() -> dict[str, Any]:
     """Call GET /user/me to check connection, wallet balance, and concurrency."""
     settings = get_settings()
     if not settings.bolna_api_key.strip():
-        return {"connected": False, "error": "Voice service not configured", "wallet": None, "concurrency": None}
+        return {
+            "connected": False,
+            "error": "Voice service not configured",
+            "wallet": None,
+            "concurrency": None,
+        }
     try:
         data = await _bolna_request("GET", "/user/me")
         return {

@@ -154,7 +154,9 @@ async def get_current_user(
         email=user_doc["email"],
         role="manager" if support_view else role,
         department=None if support_view else user_doc.get("department"),
-        must_change_password=False if support_view else bool(user_doc.get("must_change_password", False)),
+        must_change_password=False
+        if support_view
+        else bool(user_doc.get("must_change_password", False)),
         hotel_id=token_hotel_id,
         hotel_name=hotel_doc["name"],
         hotel_timezone=hotel_doc.get("timezone"),

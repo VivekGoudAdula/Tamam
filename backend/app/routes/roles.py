@@ -34,9 +34,7 @@ async def _build_staff_availability(db: Any, staff_doc: dict[str, Any]) -> dict[
     shift_name = current_shift_name(now)
     dept = staff_doc["department"]
 
-    shift_cursor = db["shifts"].find(
-        {"date": today_iso, "shift": shift_name, "department": dept}
-    )
+    shift_cursor = db["shifts"].find({"date": today_iso, "shift": shift_name, "department": dept})
     one_off_emails = {doc["staff_email"] async for doc in shift_cursor}
     scheduled = is_staff_scheduled_now(staff_doc, one_off_emails, now)
 

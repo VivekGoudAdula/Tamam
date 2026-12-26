@@ -43,10 +43,7 @@ async def list_staff_notifications(
 ) -> list[dict[str, Any]]:
     """Fetch the most recent notifications for a staff member."""
     cursor = (
-        db["staff_notifications"]
-        .find({"staff_id": staff_id})
-        .sort("created_at", -1)
-        .limit(limit)
+        db["staff_notifications"].find({"staff_id": staff_id}).sort("created_at", -1).limit(limit)
     )
     items: list[dict[str, Any]] = []
     async for doc in cursor:

@@ -250,7 +250,10 @@ async def poll_concierge_session_booking(
         sort=[("created_at", -1)],
     )
     cb_doc = await tdb["callback_requests"].find_one(
-        {"session_id": session_id.strip(), "status": {"$in": ["queued", "calling", "in_call", "completed"]}},
+        {
+            "session_id": session_id.strip(),
+            "status": {"$in": ["queued", "calling", "in_call", "completed"]},
+        },
         sort=[("created_at", -1)],
     )
     voice_cards = list((cb_doc or {}).get("cards") or [])
@@ -296,9 +299,7 @@ async def cancel_booking_by_token(
 ) -> dict[str, Any]:
     """Cancel a held or confirmed booking."""
     raw_db = db_manager.get_database()
-    return await cancel_public_booking(
-        raw_db, token, reason=payload.reason if payload else ""
-    )
+    return await cancel_public_booking(raw_db, token, reason=payload.reason if payload else "")
 
 
 @router.get("/manage/{token}")
@@ -336,9 +337,7 @@ async def cancel_managed_booking(
 ) -> dict[str, Any]:
     """Cancel booking from /b/:token, trigger policy-based automatic refund, and email guest."""
     raw_db = db_manager.get_database()
-    return await cancel_manage_booking(
-        raw_db, token, reason=payload.reason if payload else ""
-    )
+    return await cancel_manage_booking(raw_db, token, reason=payload.reason if payload else "")
 
 
 @router.get("/hotels/{slug}/tables/availability")
@@ -483,6 +482,4 @@ async def cancel_public_callback_route(slug: str, callback_id: str) -> dict[str,
 
     raw_db = db_manager.get_database()
     _hotel_doc, tdb, _pub_settings = await resolve_published_hotel_by_slug(raw_db, slug)
-    return await cancel_callback_request(
-        tdb, callback_id, actor_id="visitor"
-    )
+    return await cancel_callback_request(tdb, callback_id, actor_id="visitor")

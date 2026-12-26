@@ -116,7 +116,11 @@ async def check_restaurant_availability(
                     req_reason = "blocked"
                 else:
                     open_match = next(
-                        (s for s in unblocked if (_slot_capacity(s) - _slot_booked(s)) >= safe_party),
+                        (
+                            s
+                            for s in unblocked
+                            if (_slot_capacity(s) - _slot_booked(s)) >= safe_party
+                        ),
                         None,
                     )
                     if open_match:
@@ -257,13 +261,17 @@ async def check_room_status(
     room_doc = await db["rooms"].find_one({"number": room_num})
     room_status = room_doc["status"] if room_doc else "unknown"
 
-    cursor = db["tasks"].find(
-        {
-            "room": room_num,
-            "department": {"$in": ["housekeeping", "engineering"]},
-            "status": {"$in": ["open", "assigned", "acknowledged"]},
-        }
-    ).sort("created_at", -1)
+    cursor = (
+        db["tasks"]
+        .find(
+            {
+                "room": room_num,
+                "department": {"$in": ["housekeeping", "engineering"]},
+                "status": {"$in": ["open", "assigned", "acknowledged"]},
+            }
+        )
+        .sort("created_at", -1)
+    )
 
     open_tasks = [
         {

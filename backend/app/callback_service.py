@@ -1,9 +1,9 @@
 """V2 Outbound Callback engine: guards, consent, Bolna POST /call, DNC list, and live UI state."""
 
-from datetime import UTC, datetime, timedelta
 import hashlib
 import re
 import secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -18,7 +18,8 @@ from app.task_service import parse_object_id, record_audit_event
 from app.tenant import TenantDatabase
 
 CALLBACK_DISCLOSURE_TEXT = (
-    "An AI assistant will call this number. The call may be transcribed. You can say stop at any time."
+    "An AI assistant will call this number. The call may be transcribed. You can say stop "
+    "at any time."
 )
 CALLBACK_CONSENT_VERSION = "v2_2026_12"
 
@@ -66,7 +67,9 @@ def validate_callback_phone(
     if not E164_RE.match(cleaned):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Please enter a valid phone number in international format (e.g. +971501234567).",
+            detail=(
+                "Please enter a valid phone number in international format (e.g. +971501234567)."
+            ),
         )
     if any(cleaned.startswith(p) for p in PREMIUM_PREFIXES):
         raise HTTPException(
@@ -164,7 +167,11 @@ async def create_and_place_callback(
             detail="Phone callbacks are currently unavailable. Please use chat instead.",
         )
 
-    from app.voice_service import _is_within_business_hours, get_monthly_voice_minutes, get_voice_settings
+    from app.voice_service import (
+        _is_within_business_hours,
+        get_monthly_voice_minutes,
+        get_voice_settings,
+    )
 
     vs = await get_voice_settings(db)
     clean_phone = validate_callback_phone(phone, hotel_doc, vs)
@@ -175,7 +182,13 @@ async def create_and_place_callback(
         end_h = vs.get("business_hours_end", "21:00")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Phone callbacks are available between {start_h} and {end_h} hotel time. Please use chat now or try then.",
+            detail=(
+                "Phone callbacks are available between "
+                f"{start_h}"
+                " and "
+                f"{end_h}"
+                " hotel time. Please use chat now or try then."
+            ),
         )
 
     # Guard: do-not-call list
@@ -199,8 +212,10 @@ async def create_and_place_callback(
     # Guard: language-specific agent ID
     lang_key = "hi" if language == "hi" else "en"
     agent_id = (
-        vs.get("bolna_agent_id_hi") if lang_key == "hi" else vs.get("bolna_agent_id_en")
-    ) or vs.get("bolna_agent_id") or cfg.bolna_agent_id.strip()
+        (vs.get("bolna_agent_id_hi") if lang_key == "hi" else vs.get("bolna_agent_id_en"))
+        or vs.get("bolna_agent_id")
+        or cfg.bolna_agent_id.strip()
+    )
     if not agent_id:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -210,7 +225,9 @@ async def create_and_place_callback(
     # Guard: Bolna wallet balance above minimum
     acct = await get_account()
     min_wallet = float(vs.get("min_wallet_balance") or 1.0)
-    if not acct.get("connected") or (acct.get("wallet") is not None and float(acct["wallet"]) < min_wallet):
+    if not acct.get("connected") or (
+        acct.get("wallet") is not None and float(acct["wallet"]) < min_wallet
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Phone service balance is currently low. Please use chat instead.",
@@ -268,7 +285,13 @@ async def create_and_place_callback(
     except BolnaClientError as exc:
         await db["callback_requests"].update_one(
             {"_id": res.inserted_id},
-            {"$set": {"status": "failed", "error_reason": str(exc), "updated_at": datetime.now(UTC)}},
+            {
+                "$set": {
+                    "status": "failed",
+                    "error_reason": str(exc),
+                    "updated_at": datetime.now(UTC),
+                }
+            },
         )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -278,7 +301,13 @@ async def create_and_place_callback(
     exec_id = str(call_res.get("execution_id") or "")
     await db["callback_requests"].update_one(
         {"_id": res.inserted_id},
-        {"$set": {"status": "calling", "bolna_execution_id": exec_id, "updated_at": datetime.now(UTC)}},
+        {
+            "$set": {
+                "status": "calling",
+                "bolna_execution_id": exec_id,
+                "updated_at": datetime.now(UTC),
+            }
+        },
     )
     if exec_id:
         await db["voice_calls"].insert_one(
@@ -334,8 +363,12 @@ def serialize_callback_request(doc: dict[str, Any]) -> dict[str, Any]:
         "tasks_created": doc.get("tasks_created", []),
         "summary": doc.get("summary", ""),
         "error_reason": doc.get("error_reason"),
-        "created_at": doc["created_at"].isoformat() if isinstance(doc.get("created_at"), datetime) else None,
-        "completed_at": doc["completed_at"].isoformat() if isinstance(doc.get("completed_at"), datetime) else None,
+        "created_at": doc["created_at"].isoformat()
+        if isinstance(doc.get("created_at"), datetime)
+        else None,
+        "completed_at": doc["completed_at"].isoformat()
+        if isinstance(doc.get("completed_at"), datetime)
+        else None,
     }
 
 
@@ -344,16 +377,22 @@ async def get_callback_status(db: TenantDatabase, callback_id: str) -> dict[str,
     oid = parse_object_id(callback_id, "CallbackRequest")
     doc = await db["callback_requests"].find_one({"_id": oid})
     if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Callback request not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Callback request not found"
+        )
     return serialize_callback_request(doc)
 
 
-async def cancel_callback_request(db: TenantDatabase, callback_id: str, *, actor_id: str) -> dict[str, Any]:
+async def cancel_callback_request(
+    db: TenantDatabase, callback_id: str, *, actor_id: str
+) -> dict[str, Any]:
     """Cancel a queued/calling callback request."""
     oid = parse_object_id(callback_id, "CallbackRequest")
     doc = await db["callback_requests"].find_one({"_id": oid})
     if doc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Callback request not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Callback request not found"
+        )
     if doc.get("status") not in {"queued", "calling"}:
         return serialize_callback_request(doc)
     now = datetime.now(UTC)

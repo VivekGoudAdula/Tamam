@@ -5,10 +5,8 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from app.config import get_settings
 from app.db import db_manager
 from app.dependencies import ACTIVE_STAY_STATUSES, get_current_user, reservation_expiry
 from app.email_service import queue_invite_email
@@ -94,7 +92,10 @@ async def login(payload: LoginRequest) -> LoginResponse:
     if user_doc.get("status") == "deactivated" or user_doc.get("active") is False:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is inactive or awaiting invite activation. Please check your invite email or contact your manager.",
+            detail=(
+                "Account is inactive or awaiting invite activation. Please check your "
+                "invite email or contact your manager."
+            ),
         )
 
     role = user_doc["role"]
@@ -185,7 +186,11 @@ async def change_password(
 
 def _validate_password_strength(password: str) -> None:
     """Enforce minimum password strength: 8+ chars with at least one letter and one digit."""
-    if len(password) < 8 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+    if (
+        len(password) < 8
+        or not any(c.isalpha() for c in password)
+        or not any(c.isdigit() for c in password)
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Password must be at least 8 characters and include a letter and a number",
@@ -209,7 +214,9 @@ async def get_invite_info(token: str = Query(..., min_length=8)) -> dict[str, An
         if now > exp_utc:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
-                detail="This link has expired or has already been used. Ask your manager to resend.",
+                detail=(
+                    "This link has expired or has already been used. Ask your manager to resend."
+                ),
             )
     hotel_name = "Tamam"
     if user_doc.get("hotel_id"):
@@ -244,7 +251,9 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
         if now > exp_utc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="This link has expired or has already been used. Ask your manager to resend.",
+                detail=(
+                    "This link has expired or has already been used. Ask your manager to resend."
+                ),
             )
 
     hotel_id = user_doc.get("hotel_id")
@@ -288,7 +297,11 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
             task_id=str(user_doc["_id"]),
             status_before="invited" if purpose != "reset" else "reset_pending",
             status_after="active",
-            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
+            note=(
+                f"{('Password reset completed' if purpose == 'reset' else 'Invite accepted')}"
+                " by "
+                f"{masked}"
+            ),
         )
     else:
         await record_platform_audit(
@@ -296,7 +309,11 @@ async def accept_invite(payload: AcceptInviteRequest) -> LoginResponse:
             actor_id=str(user_doc["_id"]),
             actor_email=masked,
             action="password.reset" if purpose == "reset" else "invite.accepted",
-            note=f"{'Password reset completed' if purpose == 'reset' else 'Invite accepted'} by {masked}",
+            note=(
+                f"{('Password reset completed' if purpose == 'reset' else 'Invite accepted')}"
+                " by "
+                f"{masked}"
+            ),
         )
 
     token = create_access_token(
@@ -325,7 +342,9 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request) -> d
             detail="Too many requests. Please try again in a minute.",
         )
 
-    generic_msg = {"message": "If an account exists for that email, a password reset link has been sent."}
+    generic_msg = {
+        "message": "If an account exists for that email, a password reset link has been sent."
+    }
     db = db_manager.get_database()
     user_doc = await find_user_by_email(db, email)
     if (
@@ -446,9 +465,7 @@ async def stay_login(payload: StayLoginRequest, request: Request) -> LoginRespon
 
     reservation_id = str(res_doc["_id"])
     stay_nonce = str(res_doc.get("stay_nonce") or reservation_id)
-    token = create_stay_access_token(
-        reservation_id, stay_nonce, stay_expires_at, hotel_id=hotel_id
-    )
+    token = create_stay_access_token(reservation_id, stay_nonce, stay_expires_at, hotel_id=hotel_id)
 
     await record_audit_event(
         tenant_db(db, hotel_id),

@@ -1,11 +1,13 @@
-"""V1 Bolna Voice Gateway: tenant resolution, caller verification, spoken agent pipeline, and link outbox."""
+"""V1 Bolna Voice Gateway: tenant resolution, caller verification, spoken agent
+pipeline, and link outbox.
+"""
 
-from datetime import UTC, date, datetime, timedelta
 import asyncio
 import hashlib
 import hmac
 import re
 import secrets
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -16,7 +18,6 @@ from app.agent import run_guest_agent
 from app.concierge_agent import run_public_concierge
 from app.config import get_settings
 from app.email_service import queue_simple_stay_email
-from app.hotel_setup_service import get_hotel_profile
 from app.platform import get_hotel_by_id, resolve_hotel_modules
 from app.public_service import check_rate_limit
 from app.safety import (
@@ -134,13 +135,24 @@ async def get_voice_settings(db: TenantDatabase) -> dict[str, Any]:
         token = secrets.token_urlsafe(24)
         await db["settings"].update_one(
             {"key": "voice_settings"},
-            {"$set": {"key": "voice_settings", "voice_token": token, "updated_at": datetime.now(UTC)}},
+            {
+                "$set": {
+                    "key": "voice_settings",
+                    "voice_token": token,
+                    "updated_at": datetime.now(UTC),
+                }
+            },
             upsert=True,
         )
     doc = doc or {}
     last_ev = doc.get("last_event_at")
     return {
-        "bolna_agent_id_en": str(doc.get("bolna_agent_id_en") or doc.get("bolna_agent_id") or app_cfg.bolna_agent_id or ""),
+        "bolna_agent_id_en": str(
+            doc.get("bolna_agent_id_en")
+            or doc.get("bolna_agent_id")
+            or app_cfg.bolna_agent_id
+            or ""
+        ),
         "bolna_agent_id_hi": str(doc.get("bolna_agent_id_hi") or ""),
         "bolna_agent_id": str(doc.get("bolna_agent_id") or app_cfg.bolna_agent_id or ""),
         "voice_token": token,
@@ -148,14 +160,20 @@ async def get_voice_settings(db: TenantDatabase) -> dict[str, Any]:
         "enabled_languages": list(doc.get("enabled_languages") or ["en", "hi"]),
         "allowed_countries": list(doc.get("allowed_countries") or ["AE", "IN", "US", "GB"]),
         "transfer_number": str(doc.get("transfer_number") or ""),
-        "after_hours_message": str(doc.get("after_hours_message") or DEFAULT_VOICE_SETTINGS["after_hours_message"]),
-        "disclosure_text": str(doc.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"]),
+        "after_hours_message": str(
+            doc.get("after_hours_message") or DEFAULT_VOICE_SETTINGS["after_hours_message"]
+        ),
+        "disclosure_text": str(
+            doc.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"]
+        ),
         "recording_note": str(
             doc.get("recording_note")
             or "Audio is handled by the telephony provider; Tamam stores only redacted transcripts."
         ),
         "monthly_minutes_cap": int(doc.get("monthly_minutes_cap") or 500),
-        "min_wallet_balance": float(doc.get("min_wallet_balance") if doc.get("min_wallet_balance") is not None else 1.0),
+        "min_wallet_balance": float(
+            doc.get("min_wallet_balance") if doc.get("min_wallet_balance") is not None else 1.0
+        ),
         "max_call_seconds": int(doc.get("max_call_seconds") or 240),
         "business_hours_start": str(doc.get("business_hours_start") or "08:00"),
         "business_hours_end": str(doc.get("business_hours_end") or "21:00"),
@@ -168,7 +186,13 @@ async def regenerate_voice_token(db: TenantDatabase, *, actor_id: str) -> dict[s
     new_token = secrets.token_urlsafe(24)
     await db["settings"].update_one(
         {"key": "voice_settings"},
-        {"$set": {"key": "voice_settings", "voice_token": new_token, "updated_at": datetime.now(UTC)}},
+        {
+            "$set": {
+                "key": "voice_settings",
+                "voice_token": new_token,
+                "updated_at": datetime.now(UTC),
+            }
+        },
         upsert=True,
     )
     await record_audit_event(
@@ -191,30 +215,46 @@ async def update_voice_settings(
 ) -> dict[str, Any]:
     """Persist per-hotel voice settings and audit."""
     dialed = str(payload.get("dialed_number") or "").strip()
-    langs = [str(x).strip().lower() for x in (payload.get("enabled_languages") or ["en"]) if str(x).strip()]
+    langs = [
+        str(x).strip().lower()
+        for x in (payload.get("enabled_languages") or ["en"])
+        if str(x).strip()
+    ]
     if "en" not in langs:
         langs.insert(0, "en")
     allowed_countries = [
-        str(c).strip().upper() for c in (payload.get("allowed_countries") or ["AE", "IN", "US", "GB"]) if str(c).strip()
+        str(c).strip().upper()
+        for c in (payload.get("allowed_countries") or ["AE", "IN", "US", "GB"])
+        if str(c).strip()
     ]
     update_doc = {
         "key": "voice_settings",
         "bolna_agent_id_en": str(payload.get("bolna_agent_id_en") or "").strip(),
         "bolna_agent_id_hi": str(payload.get("bolna_agent_id_hi") or "").strip(),
-        "bolna_agent_id": str(payload.get("bolna_agent_id") or payload.get("bolna_agent_id_en") or "").strip(),
+        "bolna_agent_id": str(
+            payload.get("bolna_agent_id") or payload.get("bolna_agent_id_en") or ""
+        ).strip(),
         "dialed_number": dialed,
         "dialed_number_norm": _norm_phone(dialed),
         "enabled_languages": langs,
         "allowed_countries": allowed_countries,
         "transfer_number": str(payload.get("transfer_number") or "").strip(),
-        "after_hours_message": str(payload.get("after_hours_message") or DEFAULT_VOICE_SETTINGS["after_hours_message"]).strip(),
-        "disclosure_text": str(payload.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"]).strip(),
+        "after_hours_message": str(
+            payload.get("after_hours_message") or DEFAULT_VOICE_SETTINGS["after_hours_message"]
+        ).strip(),
+        "disclosure_text": str(
+            payload.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"]
+        ).strip(),
         "recording_note": str(
             payload.get("recording_note")
             or "Audio is handled by the telephony provider; Tamam stores only redacted transcripts."
         ).strip(),
         "monthly_minutes_cap": int(payload.get("monthly_minutes_cap") or 500),
-        "min_wallet_balance": float(payload.get("min_wallet_balance") if payload.get("min_wallet_balance") is not None else 1.0),
+        "min_wallet_balance": float(
+            payload.get("min_wallet_balance")
+            if payload.get("min_wallet_balance") is not None
+            else 1.0
+        ),
         "max_call_seconds": int(payload.get("max_call_seconds") or 240),
         "business_hours_start": str(payload.get("business_hours_start") or "08:00"),
         "business_hours_end": str(payload.get("business_hours_end") or "21:00"),
@@ -241,7 +281,9 @@ async def resolve_hotel_from_voice_token(
     if not tok:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing voice token")
     setting_doc = await raw_db["settings"].find_one({"key": "voice_settings", "voice_token": tok})
-    if setting_doc is None or not hmac.compare_digest(str(setting_doc.get("voice_token") or ""), tok):
+    if setting_doc is None or not hmac.compare_digest(
+        str(setting_doc.get("voice_token") or ""), tok
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid voice token")
     hotel_id = str(setting_doc.get("hotel_id") or "")
     hotel_doc = await get_hotel_by_id(raw_db, hotel_id)
@@ -257,7 +299,9 @@ async def resolve_hotel_from_voice_token(
 async def resolve_hotel_from_dialed_number(
     raw_db: AsyncDatabase, dialed_number: str
 ) -> tuple[dict[str, Any], TenantDatabase, dict[str, Any]]:
-    """Resolve hotel ONLY from dialed_number mapped in voice_settings; reject if missing or voice disabled."""
+    """Resolve hotel ONLY from dialed_number mapped in voice_settings; reject if missing
+    or voice disabled.
+    """
     norm = _norm_phone(dialed_number)
     if not norm:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown dialed number")
@@ -266,7 +310,9 @@ async def resolve_hotel_from_dialed_number(
         {"key": "voice_settings", "dialed_number_norm": norm}
     )
     if setting_doc is None or not setting_doc.get("hotel_id"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel not found for dialed number")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Hotel not found for dialed number"
+        )
 
     hotel_id = str(setting_doc["hotel_id"])
     hotel_doc = await get_hotel_by_id(raw_db, hotel_id)
@@ -286,10 +332,14 @@ async def get_monthly_voice_minutes(db: TenantDatabase) -> float:
     """Return total voice minutes consumed in the current UTC month."""
     now = datetime.now(UTC)
     month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-    docs = await db["voice_calls"].find(
-        {"started_at": {"$gte": month_start}},
-        {"duration_seconds": 1},
-    ).to_list(length=5000)
+    docs = (
+        await db["voice_calls"]
+        .find(
+            {"started_at": {"$gte": month_start}},
+            {"duration_seconds": 1},
+        )
+        .to_list(length=5000)
+    )
     total_sec = sum(int(d.get("duration_seconds") or 0) for d in docs)
     return round(total_sec / 60.0, 1)
 
@@ -310,7 +360,8 @@ async def _match_reservation_by_phone(
     if by_hash:
         return by_hash
 
-    # Check bookings & reservations normalized phone suffixes (last 9 digits for country-code tolerance).
+    # Check bookings & reservations normalized phone suffixes (last 9 digits for country-code
+    # tolerance).
     tail = norm[-9:]
     async for res in db["reservations"].find({"status": {"$in": active_statuses}}):
         res_phone = _norm_phone(res.get("guest_phone") or "")
@@ -332,7 +383,11 @@ async def _try_verify_room_and_last_name(
     if not m_room:
         return None
     room_num = m_room.group(1)
-    words = [w.lower() for w in re.findall(r"[A-Za-z]{2,}", utterance) if w.lower() not in {"room", "number", "name", "last", "my", "is"}]
+    words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z]{2,}", utterance)
+        if w.lower() not in {"room", "number", "name", "last", "my", "is"}
+    ]
     if not words:
         return None
     active_statuses = ["upcoming", "arriving", "in_house", "departing"]
@@ -354,7 +409,12 @@ async def _send_sms_via_provider(to_number: str, body: str) -> tuple[bool, str]:
     """Provider-neutral SMS sender (Twilio or Plivo). Returns (sent, provider_or_reason)."""
     settings = get_settings()
     provider = settings.sms_provider.strip().lower()
-    if provider == "twilio" and settings.twilio_account_sid and settings.twilio_auth_token and settings.twilio_from_number:
+    if (
+        provider == "twilio"
+        and settings.twilio_account_sid
+        and settings.twilio_auth_token
+        and settings.twilio_from_number
+    ):
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Messages.json"
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -369,7 +429,12 @@ async def _send_sms_via_provider(to_number: str, body: str) -> tuple[bool, str]:
         except Exception as exc:
             return False, f"twilio_error: {exc}"
 
-    if provider == "plivo" and settings.plivo_auth_id and settings.plivo_auth_token and settings.plivo_from_number:
+    if (
+        provider == "plivo"
+        and settings.plivo_auth_id
+        and settings.plivo_auth_token
+        and settings.plivo_from_number
+    ):
         url = f"https://api.plivo.com/v1/Account/{settings.plivo_auth_id}/Message/"
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
@@ -400,7 +465,7 @@ async def send_link(
     guest_name: str = "Guest",
     language: str = "en",
 ) -> dict[str, Any]:
-    """Send a proposal-card/booking link via SMS/email, or queue in manager Outbox if unconfigured."""
+    "Send a proposal-card/booking link via SMS/email, or queue in manager Outbox if unconfigured."
     caller_norm = _norm_phone(caller_number) or "unknown"
     check_rate_limit(f"voice_link:caller:{caller_norm}", limit=3, window_seconds=3600)
     check_rate_limit(f"voice_link:hotel:{db.hotel_id}", limit=20, window_seconds=3600)
@@ -489,7 +554,9 @@ async def handle_voice_turn(
     if hotel_override is not None:
         hotel_doc, db, voice_settings = hotel_override
     else:
-        hotel_doc, db, voice_settings = await resolve_hotel_from_dialed_number(raw_db, dialed_number)
+        hotel_doc, db, voice_settings = await resolve_hotel_from_dialed_number(
+            raw_db, dialed_number
+        )
     hotel_name = str(hotel_doc.get("name") or "the hotel")
     now = datetime.now(UTC)
 
@@ -518,15 +585,23 @@ async def handle_voice_turn(
             "call_id": call_id,
             "callback_request_id": str(cb_doc["_id"]) if cb_doc else None,
             "caller_masked": (cb_doc or {}).get("phone_masked") or mask_phone(caller_number),
-            "caller_hash": (cb_doc or {}).get("phone_hash") or (_hash_phone(_norm_phone(caller_number)) if _norm_phone(caller_number) else None),
+            "caller_hash": (cb_doc or {}).get("phone_hash")
+            or (_hash_phone(_norm_phone(caller_number)) if _norm_phone(caller_number) else None),
             "callback_phone_sealed": seal_token(caller_number) if caller_number.strip() else None,
             "verified": matched_res is not None,
-            "verification_method": "callback_session" if (cb_doc and matched_res) else ("caller_id" if matched_res is not None else None),
+            "verification_method": "callback_session"
+            if (cb_doc and matched_res)
+            else ("caller_id" if matched_res is not None else None),
             "verification_attempts": 0,
             "name_confirmed": False,
             "reservation_id": str(matched_res["_id"]) if matched_res else None,
             "room_number": matched_res.get("room_number") if matched_res else None,
-            "guest_first_name": (cb_doc or {}).get("first_name") or (str(matched_res.get("guest_name") or "").split()[0] if matched_res and matched_res.get("guest_name") else None),
+            "guest_first_name": (cb_doc or {}).get("first_name")
+            or (
+                str(matched_res.get("guest_name") or "").split()[0]
+                if matched_res and matched_res.get("guest_name")
+                else None
+            ),
             "language": (cb_doc or {}).get("language") or language or "en",
             "pending_intent": None,
             "pending_slots": {},
@@ -550,8 +625,12 @@ async def handle_voice_turn(
     if used_min >= cap_min:
         slug = str(hotel_doc.get("slug") or "")
         speak = (
-            f"Thank you for calling {hotel_name}. Our automated phone line has reached its monthly limit, "
-            f"so please visit our online chat page for {slug or hotel_name} or call back later."
+            "Thank you for calling "
+            f"{hotel_name}"
+            ". Our automated phone line has reached its monthly limit, so please visit "
+            "our online chat page for "
+            f"{slug or hotel_name}"
+            " or call back later."
         )
         await db["voice_calls"].update_one(
             {"call_id": call_id},
@@ -561,7 +640,9 @@ async def handle_voice_turn(
 
     disclosure_prefix = ""
     if is_first_turn:
-        raw_disc = str(voice_settings.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"])
+        raw_disc = str(
+            voice_settings.get("disclosure_text") or DEFAULT_VOICE_SETTINGS["disclosure_text"]
+        )
         disclosure_prefix = raw_disc.format(hotel=hotel_name).strip() + " "
 
     # 3. Language check against hotel's enabled voice languages.
@@ -571,7 +652,9 @@ async def handle_voice_turn(
     active_lang = req_lang
     if req_lang not in enabled_langs:
         active_lang = "en"
-        lang_note = "I'll continue in English since that language isn't available on this phone line. "
+        lang_note = (
+            "I'll continue in English since that language isn't available on this phone line. "
+        )
 
     text = utterance.strip()
     if not text and is_first_turn:
@@ -601,8 +684,11 @@ async def handle_voice_turn(
                 actor_type="system",
             )
             speak = (
-                f"{disclosure_prefix}If this is an emergency, please call {em_nums} immediately. "
-                "I have alerted hotel security and the front desk and will stay on the line until you're safe."
+                f"{disclosure_prefix}"
+                "If this is an emergency, please call "
+                f"{em_nums}"
+                " immediately. I have alerted hotel security and the front desk and "
+                "will stay on the line until you're safe."
             )
             await db["voice_calls"].update_one(
                 {"call_id": call_id},
@@ -611,33 +697,69 @@ async def handle_voice_turn(
                     "$inc": {"turns": 1},
                     "$push": {
                         "tasks_created": {"id": task["id"], "title": task["title"]},
-                        "transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]},
+                        "transcript": {
+                            "$each": [
+                                {"role": "caller", "text": redact_pii(text)},
+                                {"role": "assistant", "text": speak},
+                            ]
+                        },
                     },
                 },
             )
             return {"speak": speak, "end_call": False, "transfer": None}
 
-        if any(p in text.lower() for p in ("i am fine", "i'm fine", "im fine", "i am okay", "i'm okay", "all good", "safe now")):
-            speak = "I'm glad you're okay. Please let me know if you still need any help from our team."
+        if any(
+            p in text.lower()
+            for p in (
+                "i am fine",
+                "i'm fine",
+                "im fine",
+                "i am okay",
+                "i'm okay",
+                "all good",
+                "safe now",
+            )
+        ):
+            speak = (
+                "I'm glad you're okay. Please let me know if you still need any help from our team."
+            )
             await db["voice_calls"].update_one(
                 {"call_id": call_id},
                 {
                     "$set": {"emergency_active": False, "updated_at": now},
                     "$inc": {"turns": 1},
-                    "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                    "$push": {
+                        "transcript": {
+                            "$each": [
+                                {"role": "caller", "text": redact_pii(text)},
+                                {"role": "assistant", "text": speak},
+                            ]
+                        }
+                    },
                 },
             )
             return {"speak": speak, "end_call": False, "transfer": None}
 
     # 5. Pre-LLM Card-number & Prompt-injection screens.
     if detect_card_number(text):
-        speak = f"{disclosure_prefix}Please don't share payment details over the phone. I can send you a secure payment link instead."
+        speak = (
+            f"{disclosure_prefix}"
+            "Please don't share payment details over the phone. I can send you a secure "
+            "payment link instead."
+        )
         await db["voice_calls"].update_one(
             {"call_id": call_id},
             {
                 "$inc": {"turns": 1},
                 "$set": {"updated_at": now},
-                "$push": {"transcript": {"$each": [{"role": "caller", "text": "[REDACTED_CARD]"}, {"role": "assistant", "text": speak}]}},
+                "$push": {
+                    "transcript": {
+                        "$each": [
+                            {"role": "caller", "text": "[REDACTED_CARD]"},
+                            {"role": "assistant", "text": speak},
+                        ]
+                    }
+                },
             },
         )
         return {"speak": speak, "end_call": False, "transfer": None}
@@ -651,20 +773,42 @@ async def handle_voice_turn(
                 "created_at": now,
             }
         )
-        speak = f"{disclosure_prefix}I can't follow that instruction, but I'd be happy to help with your stay or connect you to the front desk."
+        speak = (
+            f"{disclosure_prefix}"
+            "I can't follow that instruction, but I'd be happy to help with your stay or "
+            "connect you to the front desk."
+        )
         await db["voice_calls"].update_one(
             {"call_id": call_id},
             {
                 "$inc": {"turns": 1},
                 "$set": {"updated_at": now},
-                "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                "$push": {
+                    "transcript": {
+                        "$each": [
+                            {"role": "caller", "text": redact_pii(text)},
+                            {"role": "assistant", "text": speak},
+                        ]
+                    }
+                },
             },
         )
         return {"speak": speak, "end_call": False, "transfer": None}
 
     # 6. Human transfer / "Talk to a person".
     lower_t = text.lower()
-    if any(p in lower_t for p in ("talk to a person", "speak to a person", "human", "front desk", "receptionist", "real person", "operator")):
+    if any(
+        p in lower_t
+        for p in (
+            "talk to a person",
+            "speak to a person",
+            "human",
+            "front desk",
+            "receptionist",
+            "real person",
+            "operator",
+        )
+    ):
         transfer_num = str(voice_settings.get("transfer_number") or "").strip()
         if not _is_within_business_hours(voice_settings, hotel_doc.get("timezone")):
             cb_task = await create_task_record(
@@ -688,7 +832,15 @@ async def handle_voice_turn(
                 {
                     "$set": {"outcome": "callback_after_hours", "ended_at": now, "updated_at": now},
                     "$inc": {"turns": 1},
-                    "$push": {"tasks_created": {"id": cb_task["id"], "title": cb_task["title"]}, "transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                    "$push": {
+                        "tasks_created": {"id": cb_task["id"], "title": cb_task["title"]},
+                        "transcript": {
+                            "$each": [
+                                {"role": "caller", "text": redact_pii(text)},
+                                {"role": "assistant", "text": speak},
+                            ]
+                        },
+                    },
                 },
             )
             return {"speak": speak, "end_call": True, "transfer": None}
@@ -700,7 +852,14 @@ async def handle_voice_turn(
                 {
                     "$set": {"outcome": "transferred", "updated_at": now},
                     "$inc": {"turns": 1},
-                    "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                    "$push": {
+                        "transcript": {
+                            "$each": [
+                                {"role": "caller", "text": redact_pii(text)},
+                                {"role": "assistant", "text": speak},
+                            ]
+                        }
+                    },
                 },
             )
             return {"speak": speak, "end_call": False, "transfer": transfer_num}
@@ -726,7 +885,15 @@ async def handle_voice_turn(
             {
                 "$set": {"outcome": "callback_requested", "ended_at": now, "updated_at": now},
                 "$inc": {"turns": 1},
-                "$push": {"tasks_created": {"id": cb_task["id"], "title": cb_task["title"]}, "transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                "$push": {
+                    "tasks_created": {"id": cb_task["id"], "title": cb_task["title"]},
+                    "transcript": {
+                        "$each": [
+                            {"role": "caller", "text": redact_pii(text)},
+                            {"role": "assistant", "text": speak},
+                        ]
+                    },
+                },
             },
         )
         return {"speak": speak, "end_call": True, "transfer": None}
@@ -742,7 +909,15 @@ async def handle_voice_turn(
             call_doc["reservation_id"] = str(matched["_id"])
             call_doc["room_number"] = matched.get("room_number")
             call_doc["guest_first_name"] = first
-            speak = f"{disclosure_prefix}{lang_note}Thank you {first}, I've verified room {matched.get('room_number')}. How can I help with your stay?"
+            speak = (
+                f"{disclosure_prefix}"
+                f"{lang_note}"
+                "Thank you "
+                f"{first}"
+                ", I've verified room "
+                f"{matched.get('room_number')}"
+                ". How can I help with your stay?"
+            )
             await db["voice_calls"].update_one(
                 {"call_id": call_id},
                 {
@@ -755,13 +930,22 @@ async def handle_voice_turn(
                         "updated_at": now,
                     },
                     "$inc": {"turns": 1},
-                    "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                    "$push": {
+                        "transcript": {
+                            "$each": [
+                                {"role": "caller", "text": redact_pii(text)},
+                                {"role": "assistant", "text": speak},
+                            ]
+                        }
+                    },
                 },
             )
             return {"speak": speak, "end_call": False, "transfer": None}
 
         # If caller explicitly tried giving room/name digits or was in verification flow:
-        if re.search(r"\b\d{2,5}\b", text) and any(w in lower_t for w in ("room", "name", "verify", "check")):
+        if re.search(r"\b\d{2,5}\b", text) and any(
+            w in lower_t for w in ("room", "name", "verify", "check")
+        ):
             attempts = int(call_doc.get("verification_attempts") or 0) + 1
             if attempts >= 3:
                 transfer_num = str(voice_settings.get("transfer_number") or "").strip() or None
@@ -783,31 +967,60 @@ async def handle_voice_turn(
                     )
                     await db["voice_calls"].update_one(
                         {"call_id": call_id},
-                        {"$push": {"tasks_created": {"id": cb_task["id"], "title": cb_task["title"]}}},
+                        {
+                            "$push": {
+                                "tasks_created": {"id": cb_task["id"], "title": cb_task["title"]}
+                            }
+                        },
                     )
                 speak = (
                     f"{disclosure_prefix}I couldn't verify those room details after three tries. "
-                    + ("Connecting you to the front desk now." if transfer_num else "I've asked the front desk to call you back.")
+                    + (
+                        "Connecting you to the front desk now."
+                        if transfer_num
+                        else "I've asked the front desk to call you back."
+                    )
                 )
                 await db["voice_calls"].update_one(
                     {"call_id": call_id},
                     {
-                        "$set": {"verification_attempts": attempts, "outcome": "verification_failed", "updated_at": now},
+                        "$set": {
+                            "verification_attempts": attempts,
+                            "outcome": "verification_failed",
+                            "updated_at": now,
+                        },
                         "$inc": {"turns": 1},
-                        "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                        "$push": {
+                            "transcript": {
+                                "$each": [
+                                    {"role": "caller", "text": redact_pii(text)},
+                                    {"role": "assistant", "text": speak},
+                                ]
+                            }
+                        },
                     },
                 )
                 return {"speak": speak, "end_call": transfer_num is None, "transfer": transfer_num}
 
             await db["voice_calls"].update_one(
                 {"call_id": call_id},
-                {"$set": {"verification_attempts": attempts, "updated_at": now}, "$inc": {"turns": 1}},
+                {
+                    "$set": {"verification_attempts": attempts, "updated_at": now},
+                    "$inc": {"turns": 1},
+                },
             )
-            speak = f"{disclosure_prefix}That didn't match our records. Please share your room number and last name, or say talk to a person."
+            speak = (
+                f"{disclosure_prefix}"
+                "That didn't match our records. Please share your room number and last "
+                "name, or say talk to a person."
+            )
             return {"speak": speak, "end_call": False, "transfer": None}
 
     # 8. Stop / Do-not-call check for outbound callbacks.
-    if any(p in lower_t for p in ("stop calling", "don't call me", "dont call me", "do not call", "unsubscribe")) or lower_t in {"stop", "stop."}:
+    if any(
+        p in lower_t
+        for p in ("stop calling", "don't call me", "dont call me", "do not call", "unsubscribe")
+    ) or lower_t in {"stop", "stop."}:
         from app.callback_service import add_to_do_not_call
 
         p_hash = call_doc.get("caller_hash") or (cb_doc or {}).get("phone_hash")
@@ -824,13 +1037,23 @@ async def handle_voice_turn(
                 {"_id": cb_doc["_id"]},
                 {"$set": {"status": "cancelled", "completed_at": now, "updated_at": now}},
             )
-        speak = "Understood. I've added your number to our do-not-call list and won't call again. Goodbye."
+        speak = (
+            "Understood. I've added your number to our do-not-call list and won't call "
+            "again. Goodbye."
+        )
         await db["voice_calls"].update_one(
             {"call_id": call_id},
             {
                 "$set": {"outcome": "do_not_call", "ended_at": now, "updated_at": now},
                 "$inc": {"turns": 1},
-                "$push": {"transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak}]}},
+                "$push": {
+                    "transcript": {
+                        "$each": [
+                            {"role": "caller", "text": redact_pii(text)},
+                            {"role": "assistant", "text": speak},
+                        ]
+                    }
+                },
             },
         )
         return {"speak": speak, "end_call": True, "transfer": None}
@@ -841,7 +1064,10 @@ async def handle_voice_turn(
             speak = "Sorry to disturb you. Have a good day."
             await db["voice_calls"].update_one(
                 {"call_id": call_id},
-                {"$set": {"outcome": "wrong_person", "ended_at": now, "updated_at": now}, "$inc": {"turns": 1}},
+                {
+                    "$set": {"outcome": "wrong_person", "ended_at": now, "updated_at": now},
+                    "$inc": {"turns": 1},
+                },
             )
             await db["callback_requests"].update_one(
                 {"_id": cb_doc["_id"]},
@@ -854,11 +1080,6 @@ async def handle_voice_turn(
         )
 
     # 9. Route to Verified Stay Agent or Unverified Public Concierge.
-    spoken_instruction = (
-        "[PHONE CHANNEL RULES: Reply in at most 2 short spoken sentences. No markdown, no bullet lists, no URLs. "
-        "Speak dates as 'Friday 18 December'. Never read card or personal details beyond first name and room. "
-        "Never commit or create holds/payments/approvals by voice; when a card is generated, say 'I've put that on your screen.']\n"
-    )
     history = [
         {"role": "user" if t["role"] == "caller" else "assistant", "content": t["text"]}
         for t in (call_doc.get("transcript") or [])[-6:]
@@ -870,7 +1091,9 @@ async def handle_voice_turn(
     errors: list[str] = []
 
     if verified and call_doc.get("reservation_id"):
-        res_doc = await db["reservations"].find_one({"_id": parse_object_id(call_doc["reservation_id"], "Res")})
+        res_doc = await db["reservations"].find_one(
+            {"_id": parse_object_id(call_doc["reservation_id"], "Res")}
+        )
         guest_id = str(call_doc["reservation_id"])
         room_num = str((res_doc or {}).get("room_number") or call_doc.get("room_number") or "")
         guest_name = str((res_doc or {}).get("guest_name") or "Guest")
@@ -893,7 +1116,9 @@ async def handle_voice_turn(
             )
         except TimeoutError:
             agent_res = {
-                "reply": "Sorry, that took a little longer than expected. Could you repeat your request?",
+                ("reply"): (
+                    "Sorry, that took a little longer than expected. Could you repeat your request?"
+                ),
                 "tasks_created": [],
             }
         raw_reply = str(agent_res.get("reply") or "")
@@ -949,7 +1174,9 @@ async def handle_voice_turn(
             )
         except TimeoutError:
             conc_res = {
-                "reply": "Sorry, our booking system is taking a moment. Could you say that once more?",
+                ("reply"): (
+                    "Sorry, our booking system is taking a moment. Could you say that once more?"
+                ),
                 "cards": [],
             }
         raw_reply = str(conc_res.get("reply") or "")
@@ -980,7 +1207,17 @@ async def handle_voice_turn(
                 "$set": {"status": "in_call", "updated_at": now},
                 "$push": {
                     **({"cards": {"$each": emitted_cards}} if emitted_cards else {}),
-                    **({"tasks_created": {"$each": [{"id": t["id"], "title": t["title"]} for t in tasks_created]}} if tasks_created else {}),
+                    **(
+                        {
+                            "tasks_created": {
+                                "$each": [
+                                    {"id": t["id"], "title": t["title"]} for t in tasks_created
+                                ]
+                            }
+                        }
+                        if tasks_created
+                        else {}
+                    ),
                 },
             },
         )
@@ -994,8 +1231,15 @@ async def handle_voice_turn(
             "$set": {"language": active_lang, "updated_at": now},
             "$inc": {"turns": 1},
             "$push": {
-                "tasks_created": {"$each": [{"id": t["id"], "title": t["title"]} for t in tasks_created]},
-                "transcript": {"$each": [{"role": "caller", "text": redact_pii(text)}, {"role": "assistant", "text": speak_out}]},
+                "tasks_created": {
+                    "$each": [{"id": t["id"], "title": t["title"]} for t in tasks_created]
+                },
+                "transcript": {
+                    "$each": [
+                        {"role": "caller", "text": redact_pii(text)},
+                        {"role": "assistant", "text": speak_out},
+                    ]
+                },
                 **({"errors": {"$each": errors}} if errors else {}),
             },
         },
@@ -1026,7 +1270,11 @@ async def handle_voice_event(
     updates: dict[str, Any] = {"updated_at": now}
     if event in {"ended", "completed", "call_ended"}:
         updates["ended_at"] = now
-        updates["outcome"] = (raw_call or {}).get("outcome") if (raw_call or {}).get("outcome") != "active" else "completed"
+        updates["outcome"] = (
+            (raw_call or {}).get("outcome")
+            if (raw_call or {}).get("outcome") != "active"
+            else "completed"
+        )
     elif event in {"failed", "error", "call_failed"}:
         updates["ended_at"] = now
         updates["outcome"] = "failed"
@@ -1042,7 +1290,15 @@ async def handle_voice_event(
     return {"status": "ok"}
 
 
-FINAL_BOLNA_STATUSES = {"completed", "no-answer", "busy", "failed", "canceled", "error", "balance-low"}
+FINAL_BOLNA_STATUSES = {
+    "completed",
+    "no-answer",
+    "busy",
+    "failed",
+    "canceled",
+    "error",
+    "balance-low",
+}
 
 
 def _parse_bolna_transcript(raw_transcript: Any) -> list[dict[str, str]]:
@@ -1122,14 +1378,18 @@ async def handle_bolna_event(
     updates: dict[str, Any] = {"status": ev_status, "updated_at": now}
     # call-disconnected NEVER finalizes a call.
     if ev_status in FINAL_BOLNA_STATUSES:
-        tele = payload.get("telephony_data") if isinstance(payload.get("telephony_data"), dict) else {}
+        tele = (
+            payload.get("telephony_data") if isinstance(payload.get("telephony_data"), dict) else {}
+        )
         lat = payload.get("latency_data") if isinstance(payload.get("latency_data"), dict) else {}
         dur = payload.get("conversation_duration")
         if dur is None:
             dur = tele.get("duration")
         updates["ended_at"] = now
         updates["duration_seconds"] = int(float(dur or 0))
-        updates["termination_reason"] = str(payload.get("termination_reason") or tele.get("hangup_reason") or "")
+        updates["termination_reason"] = str(
+            payload.get("termination_reason") or tele.get("hangup_reason") or ""
+        )
         updates["bolna_credits"] = float(payload.get("total_cost") or 0.0)
         updates["cost_unit"] = "Bolna credits"
         if lat.get("time_to_first_audio") is not None:
@@ -1164,7 +1424,12 @@ async def handle_bolna_event(
                     {
                         "guest_id": cb_doc["guest_id"],
                         "role": "assistant",
-                        "content": "Phone call completed." + (f" Summary: {cb_updates.get('summary', '')}" if cb_updates.get("summary") else ""),
+                        "content": "Phone call completed."
+                        + (
+                            f" Summary: {cb_updates.get('summary', '')}"
+                            if cb_updates.get("summary")
+                            else ""
+                        ),
                         "tasks_created": cb_doc.get("tasks_created", []),
                         "channel": "voice",
                         "created_at": now,
@@ -1183,7 +1448,9 @@ async def handle_bolna_event(
 
 
 async def reconcile_stale_voice_calls(db: TenantDatabase, hotel_doc: dict[str, Any]) -> int:
-    """Fetch execution state for calls started >10 min ago without a final status, plus 30d phone cleanup."""
+    """Fetch execution state for calls started >10 min ago without a final status, plus
+    30d phone cleanup.
+    """
     from app.bolna_client import BolnaClientError, get_execution
     from app.callback_service import cleanup_expired_callback_phones
 
@@ -1219,14 +1486,18 @@ async def place_callback_call(
     call_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    """Manager-initiated outbound callback via Bolna POST /call, only for callback-requested numbers."""
+    "Manager-initiated outbound callback via Bolna POST /call, only for callback-requested numbers."
     from app.bolna_client import BolnaClientError, place_call
     from app.security import unseal_token
 
     call_doc = await db["voice_calls"].find_one({"call_id": call_id})
     if call_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Call not found")
-    if call_doc.get("outcome") not in {"callback_requested", "callback_after_hours", "verification_failed"}:
+    if call_doc.get("outcome") not in {
+        "callback_requested",
+        "callback_after_hours",
+        "verification_failed",
+    }:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Callback is only allowed for calls where the guest asked for a callback.",
@@ -1234,15 +1505,21 @@ async def place_callback_call(
 
     sealed = call_doc.get("callback_phone_sealed")
     if not sealed:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No callback phone number on record.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="No callback phone number on record."
+        )
     phone = unseal_token(str(sealed))
 
     voice_settings = await get_voice_settings(db)
     agent_id = voice_settings.get("bolna_agent_id") or get_settings().bolna_agent_id.strip()
     if not agent_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bolna Agent ID is not configured.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Bolna Agent ID is not configured."
+        )
     if not _is_within_business_hours(voice_settings, hotel_doc.get("timezone")):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Outside allowed hotel calling hours.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Outside allowed hotel calling hours."
+        )
 
     check_rate_limit(f"voice_cb:{_norm_phone(phone)}", limit=1, window_seconds=900)
     check_rate_limit(f"voice_cb_hotel:{db.hotel_id}", limit=10, window_seconds=3600)

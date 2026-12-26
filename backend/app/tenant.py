@@ -154,13 +154,13 @@ class TenantCollection:
         """Delete one document scoped to hotel_id."""
         return await self._col.delete_one(_scope_filter(self._hotel_id, filter), *args, **kwargs)
 
-    async def delete_many(self, filter: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:
+    async def delete_many(
+        self, filter: dict[str, Any] | None = None, *args: Any, **kwargs: Any
+    ) -> Any:
         """Delete documents scoped to hotel_id."""
         return await self._col.delete_many(_scope_filter(self._hotel_id, filter), *args, **kwargs)
 
-    async def aggregate(
-        self, pipeline: list[dict[str, Any]], *args: Any, **kwargs: Any
-    ) -> Any:
+    async def aggregate(self, pipeline: list[dict[str, Any]], *args: Any, **kwargs: Any) -> Any:
         """Run an aggregation pipeline prepended with $match on hotel_id."""
         scoped_pipeline = [{"$match": {"hotel_id": self._hotel_id}}, *pipeline]
         return await self._col.aggregate(scoped_pipeline, *args, **kwargs)

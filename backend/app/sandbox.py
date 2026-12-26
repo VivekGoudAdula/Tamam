@@ -22,22 +22,72 @@ SANDBOX_COLLECTIONS = (
 )
 
 FIRST_NAMES = [
-    "Ahmed", "Fatima", "Mohammed", "Aisha", "Omar", "Mariam", "Khalid", "Noura",
-    "Priya", "Rohan", "Ananya", "Vikram", "Elena", "Dmitry", "Sofia", "Ivan",
-    "James", "Claire", "Oliver", "Hannah", "Tariq", "Zainab", "Hassan", "Leila",
-    "Saeed", "Hessa", "Youssef", "Salma", "Arjun", "Meera",
+    "Ahmed",
+    "Fatima",
+    "Mohammed",
+    "Aisha",
+    "Omar",
+    "Mariam",
+    "Khalid",
+    "Noura",
+    "Priya",
+    "Rohan",
+    "Ananya",
+    "Vikram",
+    "Elena",
+    "Dmitry",
+    "Sofia",
+    "Ivan",
+    "James",
+    "Claire",
+    "Oliver",
+    "Hannah",
+    "Tariq",
+    "Zainab",
+    "Hassan",
+    "Leila",
+    "Saeed",
+    "Hessa",
+    "Youssef",
+    "Salma",
+    "Arjun",
+    "Meera",
 ]
 
 LAST_NAMES = [
-    "Al Maktoum", "Al Nahyan", "Al Suwaidi", "Al Mazrouei", "Sharma", "Patel",
-    "Nair", "Kapoor", "Ivanov", "Petrova", "Smirnov", "Volkov", "Smith",
-    "Taylor", "Brown", "Wilson", "Haddad", "Khoury", "Mansour", "Farah",
+    "Al Maktoum",
+    "Al Nahyan",
+    "Al Suwaidi",
+    "Al Mazrouei",
+    "Sharma",
+    "Patel",
+    "Nair",
+    "Kapoor",
+    "Ivanov",
+    "Petrova",
+    "Smirnov",
+    "Volkov",
+    "Smith",
+    "Taylor",
+    "Brown",
+    "Wilson",
+    "Haddad",
+    "Khoury",
+    "Mansour",
+    "Farah",
 ]
 
 NATIONALITIES = [
-    ("AE", "ar"), ("SA", "ar"), ("EG", "ar"), ("LB", "ar"),
-    ("GB", "en"), ("US", "en"), ("AU", "en"), ("SG", "en"),
-    ("IN", "hi"), ("RU", "ru"),
+    ("AE", "ar"),
+    ("SA", "ar"),
+    ("EG", "ar"),
+    ("LB", "ar"),
+    ("GB", "en"),
+    ("US", "en"),
+    ("AU", "en"),
+    ("SG", "en"),
+    ("IN", "hi"),
+    ("RU", "ru"),
 ]
 
 STAFF_LANGUAGES = ["ar", "en", "hi", "ur", "tl", "ml"]
@@ -189,7 +239,8 @@ def _generate_reservations(
         co = today + timedelta(days=rng.randint(2, 5))
         add_booking(room["number"], ci, co, "arriving")
 
-    # 3. Departing today (checked in 2-5 days ago, checking out today — can share room with arriving)
+    # 3. Departing today (checked in 2-5 days ago, checking out today — can share room with
+    # arriving)
     departing_pool = available_rooms[in_house_count : in_house_count + departing_count]
     for room in departing_pool:
         ci = today - timedelta(days=rng.randint(2, 5))
@@ -217,7 +268,13 @@ def _generate_staff(
     staff_specs = [
         # Demo-linked accounts
         ("Nadia Al Hashimi", "manager@tamam.hotel", "front_desk", "duty_manager", ["ar", "en"]),
-        ("Tariq Hassan", "housekeeping@tamam.hotel", "housekeeping", "attendant", ["ar", "en", "ur"]),
+        (
+            "Tariq Hassan",
+            "housekeeping@tamam.hotel",
+            "housekeeping",
+            "attendant",
+            ["ar", "en", "ur"],
+        ),
         ("Omar Farooq", "engineering@tamam.hotel", "engineering", "technician", ["ar", "en", "hi"]),
         # Front desk (4 more = 5 total)
         ("Amina Al Qasimi", "amina.fd@example.com", "front_desk", "receptionist", ["ar", "en"]),
@@ -372,7 +429,11 @@ def _generate_slots(
             while current_dt <= end_dt:
                 time_str = current_dt.strftime("%H:%M")
                 cap = outlet["capacity"]
-                if slot_date_iso == today_iso and outlet["slug"] == "skyline-grill" and time_str == "20:00":
+                if (
+                    slot_date_iso == today_iso
+                    and outlet["slug"] == "skyline-grill"
+                    and time_str == "20:00"
+                ):
                     booked = cap
                 else:
                     booked = rng.randint(0, max(1, cap // 2))
@@ -396,21 +457,103 @@ def _generate_slots(
 def _generate_inventory() -> list[dict[str, Any]]:
     """Generate housekeeping/guest-request inventory with one low item and one zero-stock item."""
     return [
-        {"sku": "TWL-BATH", "name": "Bath Towels", "category": "linens", "stock": 320, "min_threshold": 80, "unit": "pcs", "substitutes": ["Hand Towels"]},
-        {"sku": "TWL-HAND", "name": "Hand Towels", "category": "linens", "stock": 260, "min_threshold": 60, "unit": "pcs", "substitutes": ["Bath Towels"]},
-        {"sku": "PLW-STD", "name": "Standard Pillows", "category": "bedding", "stock": 140, "min_threshold": 40, "unit": "pcs", "substitutes": []},
-        {"sku": "PLW-HYPO", "name": "Hypoallergenic Pillows", "category": "bedding", "stock": 0, "min_threshold": 15, "unit": "pcs", "substitutes": ["Standard Pillows"]},
-        {"sku": "RBE-PLSH", "name": "Plush Bathrobes", "category": "linens", "stock": 4, "min_threshold": 20, "unit": "pcs", "substitutes": ["Bath Towels"]},
-        {"sku": "TLT-KIT", "name": "Luxury Toiletries Kit", "category": "amenities", "stock": 210, "min_threshold": 50, "unit": "sets", "substitutes": []},
-        {"sku": "SLP-SPA", "name": "Spa Slippers", "category": "amenities", "stock": 185, "min_threshold": 50, "unit": "pairs", "substitutes": []},
-        {"sku": "DNT-KIT", "name": "Dental Kits", "category": "amenities", "stock": 150, "min_threshold": 40, "unit": "pcs", "substitutes": []},
-        {"sku": "ADP-UNV", "name": "Universal Travel Adapters", "category": "electronics", "stock": 28, "min_threshold": 10, "unit": "pcs", "substitutes": []},
-        {"sku": "CRB-INF", "name": "Infant Cribs", "category": "furniture", "stock": 12, "min_threshold": 4, "unit": "pcs", "substitutes": []},
+        {
+            "sku": "TWL-BATH",
+            "name": "Bath Towels",
+            "category": "linens",
+            "stock": 320,
+            "min_threshold": 80,
+            "unit": "pcs",
+            "substitutes": ["Hand Towels"],
+        },
+        {
+            "sku": "TWL-HAND",
+            "name": "Hand Towels",
+            "category": "linens",
+            "stock": 260,
+            "min_threshold": 60,
+            "unit": "pcs",
+            "substitutes": ["Bath Towels"],
+        },
+        {
+            "sku": "PLW-STD",
+            "name": "Standard Pillows",
+            "category": "bedding",
+            "stock": 140,
+            "min_threshold": 40,
+            "unit": "pcs",
+            "substitutes": [],
+        },
+        {
+            "sku": "PLW-HYPO",
+            "name": "Hypoallergenic Pillows",
+            "category": "bedding",
+            "stock": 0,
+            "min_threshold": 15,
+            "unit": "pcs",
+            "substitutes": ["Standard Pillows"],
+        },
+        {
+            "sku": "RBE-PLSH",
+            "name": "Plush Bathrobes",
+            "category": "linens",
+            "stock": 4,
+            "min_threshold": 20,
+            "unit": "pcs",
+            "substitutes": ["Bath Towels"],
+        },
+        {
+            "sku": "TLT-KIT",
+            "name": "Luxury Toiletries Kit",
+            "category": "amenities",
+            "stock": 210,
+            "min_threshold": 50,
+            "unit": "sets",
+            "substitutes": [],
+        },
+        {
+            "sku": "SLP-SPA",
+            "name": "Spa Slippers",
+            "category": "amenities",
+            "stock": 185,
+            "min_threshold": 50,
+            "unit": "pairs",
+            "substitutes": [],
+        },
+        {
+            "sku": "DNT-KIT",
+            "name": "Dental Kits",
+            "category": "amenities",
+            "stock": 150,
+            "min_threshold": 40,
+            "unit": "pcs",
+            "substitutes": [],
+        },
+        {
+            "sku": "ADP-UNV",
+            "name": "Universal Travel Adapters",
+            "category": "electronics",
+            "stock": 28,
+            "min_threshold": 10,
+            "unit": "pcs",
+            "substitutes": [],
+        },
+        {
+            "sku": "CRB-INF",
+            "name": "Infant Cribs",
+            "category": "furniture",
+            "stock": 12,
+            "min_threshold": 4,
+            "unit": "pcs",
+            "substitutes": [],
+        },
     ]
 
 
 async def reset_sandbox_data(db: TenantDatabase, hotel_name: str = HOTEL_NAME) -> dict[str, Any]:
-    """Wipe and deterministically recreate all sandbox collections for one hotel without touching users."""
+    """Wipe and deterministically recreate all sandbox collections for one hotel without
+    touching users.
+    """
     rng = random.Random(SANDBOX_SEED)
     now = datetime.now(UTC)
 

@@ -1,8 +1,8 @@
 """B3 Payment service: Cashfree Payment Links, webhook reconciliation, and refunds."""
 
+import secrets
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-import secrets
 from typing import Any
 
 from bson import ObjectId
@@ -73,9 +73,7 @@ async def update_payment_settings(
         "live_payments_enabled": False,
         "updated_at": now,
     }
-    await tdb["settings"].update_one(
-        {"key": "payment_settings"}, {"$set": update_doc}, upsert=True
-    )
+    await tdb["settings"].update_one({"key": "payment_settings"}, {"$set": update_doc}, upsert=True)
     await record_audit_event(
         tdb,
         actor_id=actor_id,
@@ -83,10 +81,7 @@ async def update_payment_settings(
         actor_type="user",
         action="payment_settings.updated",
         task_id=tdb.hotel_id,
-        note=(
-            f"pay_now={update_doc['pay_now_enabled']}, "
-            f"rule={update_doc['charge_rule']}"
-        ),
+        note=(f"pay_now={update_doc['pay_now_enabled']}, rule={update_doc['charge_rule']}"),
     )
     return await get_payment_settings(tdb)
 
@@ -221,7 +216,9 @@ async def _confirm_booking_from_payment(
             actor_type="system",
             action="booking.confirmed",
             task_id=str(booking_doc["_id"]),
-            note=f"Confirmed paid booking {booking_doc['code']} (room {booking_doc['room_number']})",
+            note=(
+                f"Confirmed paid booking {booking_doc['code']} (room {booking_doc['room_number']})"
+            ),
         )
         from app.booking_service import dispatch_booking_email
 
@@ -240,7 +237,10 @@ async def _confirm_booking_from_payment(
     refund_id = f"rf_{secrets.token_hex(10)}"
     if not order_id:
         await _mark_refund_pending_with_alert(
-            tdb, booking_doc, payment_doc, reason="Late payment after hold expiry; missing Cashfree order_id"
+            tdb,
+            booking_doc,
+            payment_doc,
+            reason="Late payment after hold expiry; missing Cashfree order_id",
         )
         return
     try:
@@ -277,7 +277,10 @@ async def _confirm_booking_from_payment(
         )
     except Exception:
         await _mark_refund_pending_with_alert(
-            tdb, booking_doc, payment_doc, reason="Late payment auto-refund failed; manual review required"
+            tdb,
+            booking_doc,
+            payment_doc,
+            reason="Late payment auto-refund failed; manual review required",
         )
 
 
@@ -374,7 +377,9 @@ async def create_booking_payment_link(
     app_settings = get_settings()
     base_url = app_settings.app_base_url.strip().rstrip("/")
     return_base = base_url
-    if (not return_base or "localhost" in return_base or "127.0.0.1" in return_base) and origin_base:
+    if (
+        not return_base or "localhost" in return_base or "127.0.0.1" in return_base
+    ) and origin_base:
         clean_origin = origin_base.strip().rstrip("/")
         if (
             clean_origin.startswith(("https://", "http://"))
@@ -429,7 +434,17 @@ async def create_booking_payment_link(
         actor_type="user",
         action="payment.link_created",
         task_id=str(booking_doc["_id"]),
-        note=f"Created Cashfree link {link_id} for {pricing['currency']} {pricing['amount']} ({mask_email(booking_doc['guest_email'])})",
+        note=(
+            "Created Cashfree link "
+            f"{link_id}"
+            " for "
+            f"{pricing['currency']}"
+            " "
+            f"{pricing['amount']}"
+            " ("
+            f"{mask_email(booking_doc['guest_email'])}"
+            ")"
+        ),
     )
     return serialize_payment(payment_doc, mask_provider_ref=True)
 
@@ -498,7 +513,15 @@ async def create_extension_payment_link(
         actor_type="system",
         action="payment.link_created",
         task_id=str(ext_doc["_id"]),
-        note=f"Created extension payment link {cf_res['link_id']} ({pricing['currency']} {pricing['amount']})",
+        note=(
+            "Created extension payment link "
+            f"{cf_res['link_id']}"
+            " ("
+            f"{pricing['currency']}"
+            " "
+            f"{pricing['amount']}"
+            ")"
+        ),
     )
     return serialize_payment(payment_doc, mask_provider_ref=True)
 
@@ -533,7 +556,11 @@ async def sync_payment_from_provider(
                 actor_role="system",
                 actor_type="system",
                 action="payment.failed",
-                task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
+                task_id=str(
+                    (booking_doc or {}).get("_id")
+                    or payment_doc.get("extension_id")
+                    or payment_doc["_id"]
+                ),
                 note=f"Amount/currency/link mismatch on {payment_doc['link_id']}",
             )
             return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
@@ -545,7 +572,8 @@ async def sync_payment_from_provider(
                 "$set": {
                     "status": "paid",
                     "order_id": order_id,
-                    "provider_ref": cf_status.get("provider_ref") or payment_doc.get("provider_ref", ""),
+                    "provider_ref": cf_status.get("provider_ref")
+                    or payment_doc.get("provider_ref", ""),
                     "paid_at": now,
                     "updated_at": now,
                 }
@@ -559,8 +587,20 @@ async def sync_payment_from_provider(
             actor_role="system",
             actor_type="system",
             action="payment.paid",
-            task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
-            note=f"Verified payment {payment_doc['link_id']} ({payment_doc['currency']} {payment_doc['amount']})",
+            task_id=str(
+                (booking_doc or {}).get("_id")
+                or payment_doc.get("extension_id")
+                or payment_doc["_id"]
+            ),
+            note=(
+                "Verified payment "
+                f"{payment_doc['link_id']}"
+                " ("
+                f"{payment_doc['currency']}"
+                " "
+                f"{payment_doc['amount']}"
+                ")"
+            ),
         )
         fresh_payment = await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
         if payment_doc.get("kind") == "extension":
@@ -586,7 +626,11 @@ async def sync_payment_from_provider(
             actor_role="system",
             actor_type="system",
             action=f"payment.{mapped}",
-            task_id=str((booking_doc or {}).get("_id") or payment_doc.get("extension_id") or payment_doc["_id"]),
+            task_id=str(
+                (booking_doc or {}).get("_id")
+                or payment_doc.get("extension_id")
+                or payment_doc["_id"]
+            ),
             note=f"Cashfree link {payment_doc['link_id']} status {link_status}",
         )
         return await tdb["payments"].find_one({"_id": payment_doc["_id"]}) or payment_doc
@@ -600,7 +644,9 @@ async def handle_cashfree_webhook(
     """Verify Cashfree webhook signature, resolve hotel from stored link_id, and reconcile."""
     adapter = _build_adapter(hotel_live_enabled=False)
     if not adapter.verify_webhook(raw_body, headers):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook signature")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook signature"
+        )
 
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     link_id = str(data.get("link_id") or "").strip()
@@ -624,7 +670,15 @@ async def handle_cashfree_webhook(
     order_block = data.get("order") if isinstance(data.get("order"), dict) else {}
     event_id = str(
         headers.get("x-webhook-id")
-        or f"{payload.get('type', 'EVENT')}:{link_id}:{payload.get('event_time', '')}:{order_block.get('order_id', '')}"
+        or (
+            f"{payload.get('type', 'EVENT')}"
+            ":"
+            f"{link_id}"
+            ":"
+            f"{payload.get('event_time', '')}"
+            ":"
+            f"{order_block.get('order_id', '')}"
+        )
     )
     if event_id in (raw_payment.get("events") or []):
         return {"status": "duplicate"}
@@ -638,7 +692,9 @@ async def handle_cashfree_webhook(
 
     booking_doc = None
     if raw_payment.get("booking_id"):
-        booking_doc = await tdb["bookings"].find_one({"_id": ObjectId(str(raw_payment["booking_id"]))})
+        booking_doc = await tdb["bookings"].find_one(
+            {"_id": ObjectId(str(raw_payment["booking_id"]))}
+        )
     if booking_doc is None and raw_payment.get("kind") != "extension":
         return {"status": "ignored"}
 
@@ -688,7 +744,7 @@ async def refund_booking_amount(
     actor_id: str,
     actor_role: str,
 ) -> bool:
-    """Refund a specific amount on a paid booking via PaymentAdapter, audit, and send refund email."""
+    "Refund a specific amount on a paid booking via PaymentAdapter, audit, and send refund email."
     pay_settings = await get_payment_settings(tdb)
     adapter = _build_adapter(hotel_live_enabled=pay_settings["live_payments_enabled"])
     order_id = payment_doc.get("order_id")
@@ -735,7 +791,16 @@ async def refund_booking_amount(
             actor_type="user",
             action="payment.refunded",
             task_id=str(booking_doc["_id"]),
-            note=f"Refunded {payment_doc['currency']} {refund_amt} ({booking_doc['code']}): {reason.strip()}",
+            note=(
+                "Refunded "
+                f"{payment_doc['currency']}"
+                " "
+                f"{refund_amt}"
+                " ("
+                f"{booking_doc['code']}"
+                "): "
+                f"{reason.strip()}"
+            ),
         )
         from app.booking_service import dispatch_booking_email
 
@@ -750,7 +815,10 @@ async def refund_booking_amount(
         return True
     except Exception:
         await _mark_refund_pending_with_alert(
-            tdb, booking_doc, payment_doc, reason=f"Refund failed ({reason.strip()}); manual review needed"
+            tdb,
+            booking_doc,
+            payment_doc,
+            reason=f"Refund failed ({reason.strip()}); manual review needed",
         )
         return False
 
@@ -764,7 +832,9 @@ async def refund_booking_payment_auto(
     )
     if payment_doc is None:
         return
-    remaining = max(0.0, float(payment_doc["amount"]) - float(payment_doc.get("refunded_amount") or 0.0))
+    remaining = max(
+        0.0, float(payment_doc["amount"]) - float(payment_doc.get("refunded_amount") or 0.0)
+    )
     await refund_booking_amount(
         tdb,
         booking_doc,
@@ -857,7 +927,16 @@ async def manager_refund_payment(
         actor_type="user",
         action="payment.refunded",
         task_id=str(payment_doc["booking_id"]),
-        note=f"Refunded {payment_doc['currency']} {refund_amt} for {payment_doc['booking_code']}: {reason.strip()}",
+        note=(
+            "Refunded "
+            f"{payment_doc['currency']}"
+            " "
+            f"{refund_amt}"
+            " for "
+            f"{payment_doc['booking_code']}"
+            ": "
+            f"{reason.strip()}"
+        ),
     )
     updated = await tdb["payments"].find_one({"_id": oid}) or payment_doc
     return serialize_payment(updated, mask_provider_ref=True)

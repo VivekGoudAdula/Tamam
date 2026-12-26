@@ -110,7 +110,9 @@ def _serialize_chat_message(doc: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/stay-info")
 async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
-    """Return stay mode, hotel details, booking summary, balance, info entries, and pre-arrival state."""
+    """Return stay mode, hotel details, booking summary, balance, info entries, and pre-
+    arrival state.
+    """
     from app.checkout_feedback_service import compute_stay_balance
     from app.hotel_setup_service import get_hotel_profile
     from app.security import unseal_token
@@ -145,7 +147,9 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
         pol = booking_doc.get("policy_snapshot") or {}
         policy_text = str(pol.get("policy_text") or "")
         dl = pol.get("free_cancellation_deadline")
-        free_cancel_deadline = dl.isoformat() if isinstance(dl, datetime) else (str(dl) if dl else None)
+        free_cancel_deadline = (
+            dl.isoformat() if isinstance(dl, datetime) else (str(dl) if dl else None)
+        )
 
     fb_doc = await db["feedback_requests"].find_one({"reservation_id": str(reservation["_id"])})
     feedback_token = None
@@ -155,7 +159,9 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
         except Exception:
             feedback_token = None
 
-    info_docs = await db["hotel_info"].find({"public": {"$ne": False}}).sort("title", 1).to_list(length=30)
+    info_docs = (
+        await db["hotel_info"].find({"public": {"$ne": False}}).sort("title", 1).to_list(length=30)
+    )
     info_entries = [
         {"id": str(d["_id"]), "title": d.get("title", ""), "text": d.get("text", "")}
         for d in info_docs
@@ -170,9 +176,15 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
         "stay_status": reservation.get("status", "in_house"),
         "booking_code": booking_code,
         "room_number": reservation.get("room_number", ""),
-        "room_type": reservation.get("room_type") or (booking_doc.get("room_type") if booking_doc else "") or "",
-        "adults": int(reservation.get("adults") or (booking_doc.get("adults") if booking_doc else 1) or 1),
-        "children": int(reservation.get("children") or (booking_doc.get("children") if booking_doc else 0) or 0),
+        "room_type": reservation.get("room_type")
+        or (booking_doc.get("room_type") if booking_doc else "")
+        or "",
+        "adults": int(
+            reservation.get("adults") or (booking_doc.get("adults") if booking_doc else 1) or 1
+        ),
+        "children": int(
+            reservation.get("children") or (booking_doc.get("children") if booking_doc else 0) or 0
+        ),
         "check_in": ci.date().isoformat() if isinstance(ci, datetime) else str(ci or ""),
         "check_out": co.date().isoformat() if isinstance(co, datetime) else str(co or ""),
         "check_in_time": profile.get("check_in_time", "15:00"),
@@ -192,8 +204,12 @@ async def get_stay_info(current_user: GuestUser) -> dict[str, Any]:
         "info_entries": info_entries,
         "restaurants": restaurants,
         "pre_arrival": {
-            "arrival_time": reservation.get("arrival_time") or (booking_doc.get("arrival_time") if booking_doc else "") or "",
-            "special_requests": reservation.get("special_requests") or (booking_doc.get("special_requests") if booking_doc else "") or "",
+            "arrival_time": reservation.get("arrival_time")
+            or (booking_doc.get("arrival_time") if booking_doc else "")
+            or "",
+            "special_requests": reservation.get("special_requests")
+            or (booking_doc.get("special_requests") if booking_doc else "")
+            or "",
             "airport_pickup": bool(reservation.get("airport_pickup", False)),
             "online_check_in": bool(reservation.get("online_check_in", False)),
         },
@@ -405,10 +421,7 @@ async def post_guest_chat(
 
     # Fetch recent chat history for context (never includes other guests).
     history_cursor = (
-        db["chat_messages"]
-        .find({"guest_id": current_user.id})
-        .sort("created_at", -1)
-        .limit(6)
+        db["chat_messages"].find({"guest_id": current_user.id}).sort("created_at", -1).limit(6)
     )
     recent_docs = [doc async for doc in history_cursor]
     recent_docs.reverse()
@@ -567,7 +580,9 @@ async def get_guest_checkout_summary(current_user: GuestUser) -> dict[str, Any]:
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active."
+        )
     balance = await compute_stay_balance(db, reservation)
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     fb_doc = await db["feedback_requests"].find_one({"reservation_id": str(reservation["_id"])})
@@ -595,7 +610,9 @@ async def guest_self_checkout(current_user: GuestUser) -> dict[str, Any]:
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active."
+        )
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await perform_checkout(
         db,
@@ -619,7 +636,9 @@ async def guest_request_stay_extension(
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active."
+        )
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await request_extension(
         db,
@@ -636,14 +655,16 @@ async def guest_confirm_early_departure(
     payload: GuestEarlyDepartureRequest,
     current_user: GuestUser,
 ) -> dict[str, Any]:
-    """Move check-out earlier (running checkout if today) and create refund approval if requested."""
+    "Move check-out earlier (running checkout if today) and create refund approval if requested."
     from app.platform import get_hotel_by_id
     from app.stay_modification_service import confirm_early_departure
 
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active."
+        )
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await confirm_early_departure(
         db,
@@ -669,7 +690,9 @@ async def create_guest_callback_route(
     db = get_user_tenant_db(current_user)
     reservation = await _get_active_reservation(db, current_user)
     if reservation is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Stay session is no longer active."
+        )
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
 
     phone_to_use = (payload.phone or "").strip()
@@ -686,7 +709,11 @@ async def create_guest_callback_route(
 
     first_name = current_user.name.strip().split()[0] if current_user.name.strip() else "Guest"
     xff = request.headers.get("x-forwarded-for") or ""
-    ip = xff.split(",")[0].strip() if xff.strip() else (request.client.host if request.client else "127.0.0.1")
+    ip = (
+        xff.split(",")[0].strip()
+        if xff.strip()
+        else (request.client.host if request.client else "127.0.0.1")
+    )
 
     return await create_and_place_callback(
         db,

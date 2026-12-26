@@ -75,7 +75,7 @@ async def save_public_page(
 
 @router.post("/public-page/photos", status_code=status.HTTP_201_CREATED)
 async def add_public_photo(
-    current_user: ManagerUser, file: UploadFile = File(...)
+    current_user: ManagerUser, file: Annotated[UploadFile, File()]
 ) -> dict[str, Any]:
     """Upload a gallery photo resized to 3 WebP variants (<=200KB each)."""
     ensure_not_support_view(current_user)
@@ -108,7 +108,9 @@ async def preview_public_photo(
     size: Literal["thumb", "medium", "large"] = Query(default="medium"),
 ) -> Response:
     """Serve a gallery photo for manager preview even when unpublished."""
-    result = await download_manager_public_photo(get_user_tenant_db(current_user), photo_id, size=size)
+    result = await download_manager_public_photo(
+        get_user_tenant_db(current_user), photo_id, size=size
+    )
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
     data, content_type = result
@@ -127,7 +129,9 @@ async def remove_public_photo(photo_id: str, current_user: ManagerUser) -> dict[
 @router.get("/leads")
 async def get_leads(
     current_user: ManagerUser,
-    status_filter: Literal["new", "contacted", "closed"] | None = Query(default=None, alias="status"),
+    status_filter: Literal["new", "contacted", "closed"] | None = Query(
+        default=None, alias="status"
+    ),
 ) -> list[dict[str, Any]]:
     """Return hotel leads with masked emails."""
     return await list_manager_leads(get_user_tenant_db(current_user), status_filter)
@@ -158,7 +162,7 @@ async def read_concierge_overview(
     current_user: ManagerUser,
     days: int = Query(default=7, ge=1, le=90),
 ) -> dict[str, Any]:
-    """Return read-only concierge conversations, today's LLM calls vs daily budget, and 7/30d funnel."""
+    "Return read-only concierge conversations, today's LLM calls vs daily budget, and 7/30d funnel."
     return await get_manager_concierge_overview(
         db_manager.get_database(), get_user_tenant_db(current_user), days=30 if days >= 30 else 7
     )
@@ -241,9 +245,7 @@ async def cancel_booking(
 
 
 @router.post("/bookings/{booking_id}/resend-confirmation")
-async def resend_booking_confirmation(
-    booking_id: str, current_user: ManagerUser
-) -> dict[str, Any]:
+async def resend_booking_confirmation(booking_id: str, current_user: ManagerUser) -> dict[str, Any]:
     """Resend booking confirmation email to the guest."""
     ensure_not_support_view(current_user)
     return await manager_resend_booking_confirmation(
@@ -254,9 +256,7 @@ async def resend_booking_confirmation(
 
 
 @router.post("/bookings/{booking_id}/regenerate-links")
-async def regenerate_booking_links(
-    booking_id: str, current_user: ManagerUser
-) -> dict[str, Any]:
+async def regenerate_booking_links(booking_id: str, current_user: ManagerUser) -> dict[str, Any]:
     """Regenerate /b/:token and /s/:token links, invalidating old ones."""
     ensure_not_support_view(current_user)
     return await manager_regenerate_booking_links(
@@ -385,7 +385,7 @@ async def run_manager_table_booking_action(
     current_user: ManagerUser,
     payload: ManagerTableBookingActionRequest | None = None,
 ) -> dict[str, Any]:
-    """Run a lifecycle transition on a table booking (confirm/decline/seat/complete/no_show/cancel)."""
+    "Run a lifecycle transition on a table booking (confirm/decline/seat/complete/no_show/cancel)."
     from app.platform import get_hotel_by_id
     from app.table_booking_service import manager_table_booking_action
 
@@ -421,7 +421,10 @@ async def manager_checkout_booking(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
     res_doc = await tdb["reservations"].find_one({"booking_code": booking_doc.get("code")})
     if not res_doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stay reservation not found for this booking.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stay reservation not found for this booking.",
+        )
     hotel_doc = await get_hotel_by_id(db_manager.get_database(), current_user.hotel_id or "") or {}
     return await perform_checkout(
         tdb,

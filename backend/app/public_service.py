@@ -108,8 +108,10 @@ def _serialize_doc(doc: dict[str, Any]) -> dict[str, Any]:
 async def get_public_page_settings(db: TenantDatabase) -> dict[str, Any]:
     """Return manager's public page settings and ordered gallery metadata."""
     settings_doc = await db["settings"].find_one({"key": "public_page"}) or {}
-    photos = await db["public_photos"].find({}, sort=[("order", 1), ("created_at", 1)]).to_list(
-        length=MAX_PUBLIC_GALLERY
+    photos = (
+        await db["public_photos"]
+        .find({}, sort=[("order", 1), ("created_at", 1)])
+        .to_list(length=MAX_PUBLIC_GALLERY)
     )
     gallery = [
         {
@@ -117,7 +119,9 @@ async def get_public_page_settings(db: TenantDatabase) -> dict[str, Any]:
             "filename": p.get("filename", "photo.webp"),
             "order": int(p.get("order", idx)),
             "sizes": p.get("sizes") or {},
-            "created_at": p["created_at"].isoformat() if isinstance(p.get("created_at"), datetime) else None,
+            "created_at": p["created_at"].isoformat()
+            if isinstance(p.get("created_at"), datetime)
+            else None,
         }
         for idx, p in enumerate(photos)
     ]
@@ -140,7 +144,9 @@ async def update_public_page_settings(
         oid = parse_object_id(str(hero_photo_id), "PublicPhoto")
         exists = await db["public_photos"].find_one({"_id": oid})
         if exists is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hero photo not found")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Hero photo not found"
+            )
         hero_photo_id = str(oid)
     else:
         hero_photo_id = None
@@ -166,7 +172,12 @@ async def update_public_page_settings(
         actor_type="user",
         action="public_page.updated",
         task_id=db.hotel_id,
-        note=f"Published={update_fields['published']}, daily_ai_budget={update_fields['daily_ai_budget']}",
+        note=(
+            "Published="
+            f"{update_fields['published']}"
+            ", daily_ai_budget="
+            f"{update_fields['daily_ai_budget']}"
+        ),
     )
     return await get_public_page_settings(db)
 
@@ -322,16 +333,18 @@ async def list_manager_leads(
                 "guests": doc.get("guests"),
                 "status": doc.get("status", "new"),
                 "notes": doc.get("notes", ""),
-                "created_at": doc["created_at"].isoformat() if isinstance(doc.get("created_at"), datetime) else None,
-                "updated_at": doc["updated_at"].isoformat() if isinstance(doc.get("updated_at"), datetime) else None,
+                "created_at": doc["created_at"].isoformat()
+                if isinstance(doc.get("created_at"), datetime)
+                else None,
+                "updated_at": doc["updated_at"].isoformat()
+                if isinstance(doc.get("updated_at"), datetime)
+                else None,
             }
         )
     return results
 
 
-async def reveal_lead_email(
-    db: TenantDatabase, lead_id: str, *, actor_id: str
-) -> dict[str, str]:
+async def reveal_lead_email(db: TenantDatabase, lead_id: str, *, actor_id: str) -> dict[str, str]:
     """Return full unmasked lead email and record an audit event."""
     oid = parse_object_id(lead_id, "Lead")
     doc = await db["public_leads"].find_one({"_id": oid})
@@ -389,8 +402,12 @@ async def update_manager_lead(
         "guests": updated.get("guests"),
         "status": updated.get("status", "new"),
         "notes": updated.get("notes", ""),
-        "created_at": updated["created_at"].isoformat() if isinstance(updated.get("created_at"), datetime) else None,
-        "updated_at": updated["updated_at"].isoformat() if isinstance(updated.get("updated_at"), datetime) else None,
+        "created_at": updated["created_at"].isoformat()
+        if isinstance(updated.get("created_at"), datetime)
+        else None,
+        "updated_at": updated["updated_at"].isoformat()
+        if isinstance(updated.get("updated_at"), datetime)
+        else None,
     }
 
 
@@ -407,22 +424,24 @@ async def get_hotel_daily_ai_usage(raw_db: AsyncDatabase, hotel_id: str) -> tupl
 async def get_manager_concierge_overview(
     raw_db: AsyncDatabase, db: TenantDatabase, *, days: int = 7
 ) -> dict[str, Any]:
-    """Return read-only concierge conversations, today's AI usage, and 7/30-day assisted booking funnel."""
+    """Return read-only concierge conversations, today's AI usage, and 7/30-day assisted
+    booking funnel.
+    """
     today_calls, daily_budget = await get_hotel_daily_ai_usage(raw_db, db.hotel_id)
-    sessions = await db["concierge_sessions"].find(
-        {}, sort=[("updated_at", -1)]
-    ).to_list(length=50)
+    sessions = await db["concierge_sessions"].find({}, sort=[("updated_at", -1)]).to_list(length=50)
 
     since = datetime.now(UTC) - timedelta(days=days)
-    period_sessions = await db["concierge_sessions"].find(
-        {"created_at": {"$gte": since}}
-    ).to_list(length=1000)
+    period_sessions = (
+        await db["concierge_sessions"].find({"created_at": {"$gte": since}}).to_list(length=1000)
+    )
     conversations_count = len(period_sessions)
     proposals_count = sum(1 for s in period_sessions if int(s.get("proposals_count") or 0) > 0)
 
-    concierge_bookings = await db["bookings"].find(
-        {"source": "concierge", "created_at": {"$gte": since}}
-    ).to_list(length=1000)
+    concierge_bookings = (
+        await db["bookings"]
+        .find({"source": "concierge", "created_at": {"$gte": since}})
+        .to_list(length=1000)
+    )
     holds_count = len(concierge_bookings)
     paid_bookings = [b for b in concierge_bookings if b.get("payment_status") == "paid"]
     paid_count = len(paid_bookings)
@@ -432,7 +451,9 @@ async def get_manager_concierge_overview(
     )
     profile = await get_hotel_profile(db, db.hotel_id)
     currency = str(profile.get("currency") or "AED")
-    conversion_rate = round((paid_count / conversations_count) * 100.0, 1) if conversations_count else 0.0
+    conversion_rate = (
+        round((paid_count / conversations_count) * 100.0, 1) if conversations_count else 0.0
+    )
 
     dropoffs = [
         ("Conversation → Proposal", max(0, conversations_count - proposals_count)),
@@ -444,15 +465,19 @@ async def get_manager_concierge_overview(
     items: list[dict[str, Any]] = []
     for sess in sessions:
         sid = str(sess.get("session_id") or "")
-        msgs = await db["concierge_messages"].find(
-            {"session_id": sid}, sort=[("created_at", 1)]
-        ).to_list(length=60)
+        msgs = (
+            await db["concierge_messages"]
+            .find({"session_id": sid}, sort=[("created_at", 1)])
+            .to_list(length=60)
+        )
         serialized_msgs = [
             {
                 "role": m.get("role", "visitor"),
                 "content": m.get("content", ""),
                 "error_type": m.get("error_type"),
-                "created_at": m["created_at"].isoformat() if isinstance(m.get("created_at"), datetime) else None,
+                "created_at": m["created_at"].isoformat()
+                if isinstance(m.get("created_at"), datetime)
+                else None,
             }
             for m in msgs
         ]
@@ -463,7 +488,9 @@ async def get_manager_concierge_overview(
                 "last_error_type": sess.get("last_error_type"),
                 "message_count": len(serialized_msgs),
                 "preview": serialized_msgs[-1]["content"][:120] if serialized_msgs else "",
-                "updated_at": sess["updated_at"].isoformat() if isinstance(sess.get("updated_at"), datetime) else None,
+                "updated_at": sess["updated_at"].isoformat()
+                if isinstance(sess.get("updated_at"), datetime)
+                else None,
                 "messages": serialized_msgs,
             }
         )
@@ -491,8 +518,8 @@ async def get_manager_concierge_overview(
 
 async def list_published_hotels(raw_db: AsyncDatabase) -> list[dict[str, Any]]:
     """Return public-safe summary cards for all active and published hotels."""
-    hotel_docs = await raw_db["hotels"].find({"status": "active"}, sort=[("name", 1)]).to_list(
-        length=100
+    hotel_docs = (
+        await raw_db["hotels"].find({"status": "active"}, sort=[("name", 1)]).to_list(length=100)
     )
     items: list[dict[str, Any]] = []
     for hotel_doc in hotel_docs:
@@ -514,7 +541,13 @@ async def list_published_hotels(raw_db: AsyncDatabase) -> list[dict[str, Any]]:
         rates = [
             float(r)
             for rt in rt_docs
-            if (r := (rt.get("nightly_rate") if rt.get("nightly_rate") is not None else rt.get("rate_per_night")))
+            if (
+                r := (
+                    rt.get("nightly_rate")
+                    if rt.get("nightly_rate") is not None
+                    else rt.get("rate_per_night")
+                )
+            )
             and float(r) > 0
         ]
         items.append(
@@ -554,16 +587,19 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
     hotel, tdb, pub_settings = await resolve_published_hotel_by_slug(raw_db, slug)
     profile = await get_hotel_profile(tdb, hotel["id"])
 
-    photos = await tdb["public_photos"].find({}, sort=[("order", 1), ("created_at", 1)]).to_list(
-        length=MAX_PUBLIC_GALLERY
+    photos = (
+        await tdb["public_photos"]
+        .find({}, sort=[("order", 1), ("created_at", 1)])
+        .to_list(length=MAX_PUBLIC_GALLERY)
     )
     gallery = [
-        {"id": str(p["_id"]), "order": int(p.get("order", idx))}
-        for idx, p in enumerate(photos)
+        {"id": str(p["_id"]), "order": int(p.get("order", idx))} for idx, p in enumerate(photos)
     ]
 
-    room_types_docs = await tdb["room_types"].find({}, sort=[("nightly_rate", 1), ("rate_per_night", 1), ("name", 1)]).to_list(
-        length=100
+    room_types_docs = (
+        await tdb["room_types"]
+        .find({}, sort=[("nightly_rate", 1), ("rate_per_night", 1), ("name", 1)])
+        .to_list(length=100)
     )
     room_types = [
         {
@@ -574,7 +610,11 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
             "bed": rt.get("bed_type", ""),
             "amenities": rt.get("amenities") or [],
             "rate_per_night": float(
-                (rt.get("nightly_rate") if rt.get("nightly_rate") is not None else rt.get("rate_per_night"))
+                (
+                    rt.get("nightly_rate")
+                    if rt.get("nightly_rate") is not None
+                    else rt.get("rate_per_night")
+                )
                 or 0
             ),
             "photos": [str(pid) for pid in (rt.get("photos") or [])],
@@ -593,9 +633,11 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
         for r in restaurants_docs
     ]
 
-    info_docs = await tdb["hotel_info"].find(
-        {"public": {"$ne": False}}, sort=[("title", 1)]
-    ).to_list(length=100)
+    info_docs = (
+        await tdb["hotel_info"]
+        .find({"public": {"$ne": False}}, sort=[("title", 1)])
+        .to_list(length=100)
+    )
     info_entries = [
         {
             "id": str(entry["_id"]),
@@ -630,7 +672,9 @@ async def get_public_hotel_payload(raw_db: AsyncDatabase, slug: str) -> dict[str
 async def get_public_photo_bytes(
     raw_db: AsyncDatabase, photo_id: str, size: str = "large"
 ) -> tuple[bytes, str] | None:
-    """Serve a public gallery photo or room-type photo ONLY if its owning hotel is active & published."""
+    """Serve a public gallery photo or room-type photo ONLY if its owning hotel is active
+    & published.
+    """
     from bson.errors import InvalidId
 
     try:
@@ -648,7 +692,11 @@ async def get_public_photo_bytes(
         target_id = gridfs_ids.get(size) or gridfs_ids.get("large") or gridfs_ids.get("medium")
         if not target_id:
             return None
-        return await tenant_db(raw_db, hotel_id).gridfs_bucket("public_photos").download_bytes(str(target_id))
+        return (
+            await tenant_db(raw_db, hotel_id)
+            .gridfs_bucket("public_photos")
+            .download_bytes(str(target_id))
+        )
 
     # 2. Check room_photos GridFS files
     room_file = await raw_db["room_photos.files"].find_one({"_id": oid})
@@ -656,7 +704,9 @@ async def get_public_photo_bytes(
         hotel_id = str((room_file.get("metadata") or {}).get("hotel_id") or "")
         if not await _is_hotel_published(raw_db, hotel_id):
             return None
-        return await tenant_db(raw_db, hotel_id).gridfs_bucket("room_photos").download_bytes(photo_id)
+        return (
+            await tenant_db(raw_db, hotel_id).gridfs_bucket("room_photos").download_bytes(photo_id)
+        )
 
     return None
 
@@ -676,9 +726,7 @@ async def _is_hotel_published(raw_db: AsyncDatabase, hotel_id: str) -> bool:
     return bool(settings_doc and settings_doc.get("published"))
 
 
-async def create_public_lead(
-    tdb: TenantDatabase, payload: dict[str, Any]
-) -> dict[str, Any]:
+async def create_public_lead(tdb: TenantDatabase, payload: dict[str, Any]) -> dict[str, Any]:
     """Store a public enquiry lead scoped strictly to the slug-resolved hotel."""
     now = datetime.now(UTC)
     doc = {

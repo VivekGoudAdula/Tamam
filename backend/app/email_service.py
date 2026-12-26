@@ -50,7 +50,9 @@ def _send_smtp_sync(
     msg = EmailMessage()
     msg["Subject"] = subject
     from_addr = settings.mail_from.strip() or settings.smtp_user.strip() or "no-reply@tamam.hotel"
-    msg["From"] = formataddr((from_name.strip(), from_addr)) if from_name and from_name.strip() else from_addr
+    msg["From"] = (
+        formataddr((from_name.strip(), from_addr)) if from_name and from_name.strip() else from_addr
+    )
     msg["To"] = to_email
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
@@ -177,17 +179,24 @@ def queue_invite_email(
         else f"You're invited to {hotel_name} on Tamam"
     )
     staff_tip = (
-        "\nTip: After setting your password, open the Staff portal on your phone and tap 'Add to Home Screen' to install the Tamam Staff app.\n"
+        (
+            "\n"
+            "Tip: After setting your password, open the Staff portal on your phone and tap "
+            "'Add to Home Screen' to install the Tamam Staff app.\n"
+        )
         if role == "staff" and not is_reset
         else ""
     )
     staff_tip_html = (
-        "<tr><td style='padding:0 32px 24px;'>"
-        "<div style='background:#F8FAFC;border-left:3px solid #C9A24B;border-radius:8px;padding:12px 14px;"
-        "font-size:13px;line-height:1.5;color:#475569;'>"
-        "<strong style='color:#0B1426;'>Mobile Tip:</strong> After setting your password, open the Staff portal on your phone and tap "
-        "<strong>Add to Home Screen</strong> to install the Tamam Staff app."
-        "</div></td></tr>"
+        (
+            "<tr><td style='padding:0 32px 24px;'><div "
+            "style='background:#F8FAFC;border-left:3px solid "
+            "#C9A24B;border-radius:8px;padding:12px "
+            "14px;font-size:13px;line-height:1.5;color:#475569;'><strong "
+            "style='color:#0B1426;'>Mobile Tip:</strong> After setting your password, open "
+            "the Staff portal on your phone and tap <strong>Add to Home Screen</strong> to "
+            "install the Tamam Staff app.</div></td></tr>"
+        )
         if role == "staff" and not is_reset
         else ""
     )
@@ -195,9 +204,17 @@ def queue_invite_email(
     eyebrow = "PASSWORD RESET" if is_reset else "TEAM INVITATION"
     cta_label = "Reset Password" if is_reset else "Set Your Password"
     intro = (
-        f"Hi {safe_name}, we received a request to reset the password for your <strong>{safe_hotel}</strong> account."
+        (
+            "Hi "
+            f"{safe_name}"
+            ", we received a request to reset the password for your <strong>"
+            f"{safe_hotel}"
+            "</strong> account."
+        )
         if is_reset
-        else f"Hi {safe_name}, you have been invited to join <strong>{safe_hotel}</strong> on Tamam."
+        else (
+            f"Hi {safe_name}, you have been invited to join <strong>{safe_hotel}</strong> on Tamam."
+        )
     )
 
     text_body = (
@@ -210,39 +227,70 @@ def queue_invite_email(
         f"{staff_tip}"
     )
     html_body = (
-        "<!DOCTYPE html><html><body style='margin:0;padding:0;background:#F4F1EA;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif;color:#0F172A;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#F4F1EA;padding:36px 16px;'>"
-        "<tr><td align='center'>"
-        "<table role='presentation' width='580' cellspacing='0' cellpadding='0' style='max-width:580px;width:100%;background:#FFFFFF;border:1px solid #E2DCCB;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:24px 32px;border-bottom:2px solid #C9A24B;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0'><tr>"
-        "<td><span style='font-family:Georgia,\"Times New Roman\",serif;font-size:24px;font-weight:700;color:#FAF8F4;letter-spacing:0.3px;'>Tamam</span>"
-        " <span style='font-size:15px;color:#E4CB8A;margin-left:6px;'>تمام</span></td>"
-        f"<td align='right' style='font-size:11px;font-weight:600;letter-spacing:1.6px;color:#E4CB8A;'>{eyebrow}</td>"
-        "</tr></table></td></tr>"
-        "<tr><td style='padding:32px 32px 16px;'>"
-        f"<h1 style='margin:0 0 10px;font-family:Georgia,\"Times New Roman\",serif;font-size:26px;line-height:1.25;color:#0B1426;'>{heading}</h1>"
-        f"<p style='margin:0;font-size:15px;line-height:1.6;color:#334155;'>{intro}</p>"
-        "</td></tr>"
-        "<tr><td style='padding:8px 32px 24px;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#FAF8F4;border:1px solid #EAE3D2;border-radius:12px;'>"
-        "<tr><td style='padding:16px 20px;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='font-size:13px;'>"
-        f"<tr><td style='padding:5px 0;color:#64748B;width:110px;'>Property</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{safe_hotel}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Role</td><td style='padding:5px 0;'><span style='display:inline-block;background:#0B1426;color:#E4CB8A;font-size:11px;font-weight:600;padding:3px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:0.6px;'>{safe_role}</span></td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Login Email</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{safe_email}</td></tr>"
-        "</table></td></tr></table></td></tr>"
-        "<tr><td align='center' style='padding:0 32px 24px;'>"
-        f"<a href='{safe_accept}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:15px;font-weight:700;text-decoration:none;padding:14px 30px;border-radius:10px;'>{cta_label}</a>"
-        "</td></tr>"
+        "<!DOCTYPE html><html><body "
+        "style='margin:0;padding:0;background:#F4F1EA;font-family:-apple-syste"
+        'm,BlinkMacSystemFont,"Segoe '
+        "UI\",Roboto,Helvetica,Arial,sans-serif;color:#0F172A;'><table "
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='background:#F4F1EA;padding:36px 16px;'><tr><td align='center'><table "
+        "role='presentation' width='580' cellspacing='0' cellpadding='0' "
+        "style='max-width:580px;width:100%;background:#FFFFFF;border:1px solid "
+        "#E2DCCB;border-radius:16px;overflow:hidden;'><tr><td "
+        "style='background:#0B1426;padding:24px 32px;border-bottom:2px solid "
+        "#C9A24B;'><table role='presentation' width='100%' cellspacing='0' "
+        "cellpadding='0'><tr><td><span style='font-family:Georgia,\"Times New "
+        'Roman",serif;font-size:24px;font-weight:700;color:#FAF8F4;letter-spac'
+        "ing:0.3px;'>Tamam</span> <span "
+        "style='font-size:15px;color:#E4CB8A;margin-left:6px;'>تمام</span></td><td "
+        "align='right' "
+        "style='font-size:11px;font-weight:600;letter-spacing:1.6px;color:#E4CB8A;'>"
+        f"{eyebrow}"
+        "</td></tr></table></td></tr><tr><td style='padding:32px 32px 16px;'><h1 "
+        "style='margin:0 0 10px;font-family:Georgia,\"Times New "
+        "Roman\",serif;font-size:26px;line-height:1.25;color:#0B1426;'>"
+        f"{heading}"
+        "</h1><p style='margin:0;font-size:15px;line-height:1.6;color:#334155;'>"
+        f"{intro}"
+        "</p></td></tr><tr><td style='padding:8px 32px 24px;'><table "
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='background:#FAF8F4;border:1px solid "
+        "#EAE3D2;border-radius:12px;'><tr><td style='padding:16px 20px;'><table "
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='font-size:13px;'><tr><td style='padding:5px "
+        "0;color:#64748B;width:110px;'>Property</td><td style='padding:5px "
+        "0;font-weight:600;color:#0B1426;'>"
+        f"{safe_hotel}"
+        "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Role</td><td "
+        "style='padding:5px 0;'><span "
+        "style='display:inline-block;background:#0B1426;color:#E4CB8A;font-siz"
+        "e:11px;font-weight:600;padding:3px "
+        "10px;border-radius:999px;text-transform:uppercase;letter-spacing:0.6px;'>"
+        f"{safe_role}"
+        "</span></td></tr><tr><td style='padding:5px 0;color:#64748B;'>Login "
+        "Email</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>"
+        f"{safe_email}"
+        "</td></tr></table></td></tr></table></td></tr><tr><td align='center' "
+        "style='padding:0 32px 24px;'><a href='"
+        f"{safe_accept}"
+        "' style='display:inline-block;background:#C9A24B;color:#0B1426;font-s"
+        "ize:15px;font-weight:700;text-decoration:none;padding:14px "
+        "30px;border-radius:10px;'>"
+        f"{cta_label}"
+        "</a></td></tr>"
         f"{staff_tip_html}"
-        "<tr><td style='padding:18px 32px;background:#FAF8F4;border-top:1px solid #EAE3D2;font-size:12px;line-height:1.6;color:#64748B;'>"
-        f"<div>This single-use link expires in <strong style='color:#0B1426;'>{expires_hours} hours</strong>.</div>"
-        f"<div style='margin-top:4px;'>Portal: <a href='{safe_portal}' style='color:#0B1426;font-weight:600;text-decoration:underline;'>{safe_portal}</a></div>"
-        f"<div style='margin-top:8px;font-size:11px;color:#94A3B8;word-break:break-all;'>If the button doesn&apos;t work, paste this link into your browser: {safe_accept}</div>"
-        "</td></tr>"
-        "</table>"
-        "</td></tr></table></body></html>"
+        "<tr><td style='padding:18px 32px;background:#FAF8F4;border-top:1px solid "
+        "#EAE3D2;font-size:12px;line-height:1.6;color:#64748B;'><div>This single-use "
+        "link expires in <strong style='color:#0B1426;'>"
+        f"{expires_hours}"
+        " hours</strong>.</div><div style='margin-top:4px;'>Portal: <a href='"
+        f"{safe_portal}"
+        "' style='color:#0B1426;font-weight:600;text-decoration:underline;'>"
+        f"{safe_portal}"
+        "</a></div><div "
+        "style='margin-top:8px;font-size:11px;color:#94A3B8;word-break:break-all;'>If "
+        "the button doesn&apos;t work, paste this link into your browser: "
+        f"{safe_accept}"
+        "</div></td></tr></table></td></tr></table></body></html>"
     )
 
     asyncio.create_task(
@@ -267,7 +315,9 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "booking_confirmed": {
             "subject": "{hotel} — Booking Confirmed ({code})",
             "heading": "Your stay is confirmed",
-            "intro": "Thank you, {name}. Your payment has been verified and your room is confirmed.",
+            ("intro"): (
+                "Thank you, {name}. Your payment has been verified and your room is confirmed."
+            ),
             "manage_btn": "Manage booking",
             "stay_btn": "Your stay",
         },
@@ -281,21 +331,30 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "refund_processed": {
             "subject": "{hotel} — Refund Processed ({code})",
             "heading": "Your refund has been initiated",
-            "intro": "We have processed a refund of {refund_str} for booking {code} (Ref: {ref}). Funds typically appear within 5–7 business days.",
+            ("intro"): (
+                "We have processed a refund of {refund_str} for booking {code} (Ref: "
+                "{ref}). Funds typically appear within 5–7 business days."
+            ),
             "manage_btn": "View booking",
             "stay_btn": "Your stay",
         },
         "pre_arrival_reminder": {
             "subject": "{hotel} — Pre-Arrival Reminder ({code})",
             "heading": "We look forward to welcoming you tomorrow",
-            "intro": "Your check-in at {hotel} is coming up on {check_in}. Use Your stay below to message our concierge before arrival.",
+            ("intro"): (
+                "Your check-in at {hotel} is coming up on {check_in}. Use Your stay below "
+                "to message our concierge before arrival."
+            ),
             "manage_btn": "Manage booking",
             "stay_btn": "Your stay",
         },
         "payment_link": {
             "subject": "{hotel} — Complete Your Room Hold ({code})",
             "heading": "Your room hold payment link",
-            "intro": "Hi {name}, your room is held at {hotel}. Complete payment using the link below before your hold expires.",
+            ("intro"): (
+                "Hi {name}, your room is held at {hotel}. Complete payment using the link "
+                "below before your hold expires."
+            ),
             "manage_btn": "Complete payment",
             "stay_btn": "Your stay",
         },
@@ -318,21 +377,29 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "refund_processed": {
             "subject": "{hotel} — تم استرداد المبلغ ({code})",
             "heading": "تم بدء استرداد المبلغ",
-            "intro": "تمت معالجة استرداد {refund_str} للحجز {code} (المرجع: {ref}). يستغرق الوصول عادة 5–7 أيام عمل.",
+            ("intro"): (
+                "تمت معالجة استرداد {refund_str} للحجز {code} (المرجع: {ref}). يستغرق "
+                "الوصول عادة 5–7 أيام عمل."
+            ),
             "manage_btn": "عرض الحجز",
             "stay_btn": "إقامتك",
         },
         "pre_arrival_reminder": {
             "subject": "{hotel} — تذكير ما قبل الوصول ({code})",
             "heading": "نتطلع للترحيب بك غداً",
-            "intro": "موعد تسجيل الوصول في {hotel} هو {check_in}. استخدم رابط إقامتك للتواصل مع الكونسيرج قبل الوصول.",
+            ("intro"): (
+                "موعد تسجيل الوصول في {hotel} هو {check_in}. استخدم رابط إقامتك للتواصل مع "
+                "الكونسيرج قبل الوصول."
+            ),
             "manage_btn": "إدارة الحجز",
             "stay_btn": "إقامتك",
         },
         "payment_link": {
             "subject": "{hotel} — إكمال دفع حجز الغرفة ({code})",
             "heading": "رابط الدفع لحجز غرفتك",
-            "intro": "مرحباً {name}، تم حجز غرفتك مؤقتاً في {hotel}. يرجى إتمام الدفع قبل انتهاء المهلة.",
+            ("intro"): (
+                "مرحباً {name}، تم حجز غرفتك مؤقتاً في {hotel}. يرجى إتمام الدفع قبل انتهاء المهلة."
+            ),
             "manage_btn": "إتمام الدفع",
             "stay_btn": "إقامتك",
         },
@@ -355,21 +422,30 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "refund_processed": {
             "subject": "{hotel} — रिफंड प्रोसेस किया गया ({code})",
             "heading": "आपका रिफंड शुरू कर दिया गया है",
-            "intro": "बुकिंग {code} के लिए {refund_str} का रिफंड प्रोसेस किया गया है (संदर्भ: {ref})। राशि 5–7 कार्य दिवसों में प्राप्त होती है।",
+            ("intro"): (
+                "बुकिंग {code} के लिए {refund_str} का रिफंड प्रोसेस किया गया है (संदर्भ: "
+                "{ref})। राशि 5–7 कार्य दिवसों में प्राप्त होती है।"
+            ),
             "manage_btn": "बुकिंग देखें",
             "stay_btn": "आपका स्टे",
         },
         "pre_arrival_reminder": {
             "subject": "{hotel} — आगमन पूर्व रिमाइंडर ({code})",
             "heading": "हम कल आपका स्वागत करने के लिए उत्साहित हैं",
-            "intro": "{hotel} में आपका चेक-इन {check_in} को है। आगमन से पहले हमारे कंसीर्ज से जुड़ने के लिए नीचे दिए गए लिंक का उपयोग करें।",
+            ("intro"): (
+                "{hotel} में आपका चेक-इन {check_in} को है। आगमन से पहले हमारे कंसीर्ज से "
+                "जुड़ने के लिए नीचे दिए गए लिंक का उपयोग करें।"
+            ),
             "manage_btn": "बुकिंग प्रबंधित करें",
             "stay_btn": "आपका स्टे",
         },
         "payment_link": {
             "subject": "{hotel} — रूम होल्ड भुगतान पूरा करें ({code})",
             "heading": "आपके रूम होल्ड का भुगतान लिंक",
-            "intro": "नमस्ते {name}, {hotel} में आपका कमरा अस्थायी रूप से रोका गया है। होल्ड समाप्त होने से पहले नीचे दिए गए लिंक से भुगतान पूरा करें।",
+            ("intro"): (
+                "नमस्ते {name}, {hotel} में आपका कमरा अस्थायी रूप से रोका गया है। होल्ड "
+                "समाप्त होने से पहले नीचे दिए गए लिंक से भुगतान पूरा करें।"
+            ),
             "manage_btn": "भुगतान पूरा करें",
             "stay_btn": "आपका स्टे",
         },
@@ -392,21 +468,30 @@ _EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "refund_processed": {
             "subject": "{hotel} — Возврат оформлен ({code})",
             "heading": "Возврат средств инициирован",
-            "intro": "Оформлен возврат {refund_str} по бронированию {code} (Ref: {ref}). Зачисление обычно занимает 5–7 рабочих дней.",
+            ("intro"): (
+                "Оформлен возврат {refund_str} по бронированию {code} (Ref: {ref}). "
+                "Зачисление обычно занимает 5–7 рабочих дней."
+            ),
             "manage_btn": "Посмотреть бронь",
             "stay_btn": "Ваше проживание",
         },
         "pre_arrival_reminder": {
             "subject": "{hotel} — Напоминание о заезде ({code})",
             "heading": "Ждём вас завтра",
-            "intro": "Ваш заезд в {hotel} состоится {check_in}. Откройте раздел «Ваше проживание», чтобы написать консьержу до приезда.",
+            ("intro"): (
+                "Ваш заезд в {hotel} состоится {check_in}. Откройте раздел «Ваше "
+                "проживание», чтобы написать консьержу до приезда."
+            ),
             "manage_btn": "Управление бронью",
             "stay_btn": "Ваше проживание",
         },
         "payment_link": {
             "subject": "{hotel} — Завершите оплату бронирования ({code})",
             "heading": "Ссылка на оплату удержанного номера",
-            "intro": "Здравствуйте, {name}. Ваш номер в {hotel} удержан. Пожалуйста, завершите оплату по ссылке ниже до истечения времени удержания.",
+            ("intro"): (
+                "Здравствуйте, {name}. Ваш номер в {hotel} удержан. Пожалуйста, завершите "
+                "оплату по ссылке ниже до истечения времени удержания."
+            ),
             "manage_btn": "Перейти к оплате",
             "stay_btn": "Ваше проживание",
         },
@@ -585,7 +670,11 @@ async def queue_booking_email(
     policy_text = str(policy.get("policy_text") or "")
 
     if refund_amount_str:
-        refund_line = f"Refund of {refund_amount_str} has been initiated (typically arrives in 5–7 business days)."
+        refund_line = (
+            "Refund of "
+            f"{refund_amount_str}"
+            " has been initiated (typically arrives in 5–7 business days)."
+        )
     else:
         refund_line = "No refund applies per the hotel's cancellation policy."
 
@@ -608,43 +697,97 @@ async def queue_booking_email(
     safe_stay = html.escape(stay_url or "", quote=True)
 
     stay_btn_html = (
-        f"<a href='{safe_stay}' style='display:inline-block;margin-left:10px;background:#0B1426;color:#E4CB8A;border:1px solid #C9A24B;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['stay_btn']}</a>"
+        (
+            "<a href='"
+            f"{safe_stay}"
+            "' style='display:inline-block;margin-left:10px;background:#0B1426;col"
+            "or:#E4CB8A;border:1px solid "
+            "#C9A24B;font-size:14px;font-weight:700;text-decoration:none;padding:12px "
+            "24px;border-radius:10px;'>"
+            f"{tpl['stay_btn']}"
+            "</a>"
+        )
         if stay_url
         else ""
     )
     pay_row_html = (
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Amount paid</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(amount_paid_str)} (Ref: {html.escape(payment_ref or '—')})</td></tr>"
+        (
+            "<tr><td style='padding:5px 0;color:#64748B;'>Amount paid</td><td "
+            "style='padding:5px 0;font-weight:600;color:#0B1426;'>"
+            f"{html.escape(amount_paid_str)}"
+            " (Ref: "
+            f"{html.escape(payment_ref or '—')}"
+            ")</td></tr>"
+        )
         if amount_paid_str
         else ""
     )
     html_body = (
-        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
-        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{safe_hotel}</span>"
+        "<!doctype html><html><body "
+        "style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-syste"
+        'm,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0B1426;\'><table '
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='padding:28px 16px;'><tr><td align='center'><table role='presentation' "
+        "width='100%' cellspacing='0' cellpadding='0' "
+        "style='max-width:580px;background:#FFFFFF;border:1px solid "
+        "#E5DEC9;border-radius:16px;overflow:hidden;'><tr><td "
+        "style='background:#0B1426;padding:22px 28px;border-bottom:2px solid "
+        "#C9A24B;'><span style='font-family:Georgia,\"Times New "
+        "Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>"
+        f"{safe_hotel}"
+        "</span></td></tr><tr><td style='padding:28px 28px 14px;'><h1 style='margin:0 "
+        '0 8px;font-family:Georgia,"Times New Roman",serif;font-size:24px;color:#0B1426;\'>'
+        f"{html.escape(heading)}"
+        "</h1><p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>"
+        f"{html.escape(intro)}"
+        "</p></td></tr><tr><td style='padding:8px 28px 20px;'><table "
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='background:#FAF8F4;border:1px solid "
+        "#EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'><tr><td "
+        "style='padding:5px 0;color:#64748B;width:140px;'>Booking code</td><td "
+        "style='padding:5px 0;font-weight:700;color:#0B1426;'>"
+        f"{html.escape(code)}"
+        "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Room type</td><td "
+        "style='padding:5px 0;font-weight:600;color:#0B1426;'>"
+        f"{html.escape(str(booking_doc.get('room_type') or ''))}"
+        "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Dates</td><td "
+        "style='padding:5px 0;color:#0B1426;'>"
+        f"{ci_str}"
+        " ("
+        f"{check_in_time}"
+        ") → "
+        f"{co_str}"
+        " ("
+        f"{check_out_time}"
+        ") · "
+        f"{nights}"
+        " nights</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Guests</td><td "
+        "style='padding:5px 0;color:#0B1426;'>"
+        f"{html.escape(guests_str)}"
         "</td></tr>"
-        "<tr><td style='padding:28px 28px 14px;'>"
-        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
-        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
-        "</td></tr>"
-        "<tr><td style='padding:8px 28px 20px;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#FAF8F4;border:1px solid #EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'>"
-        f"<tr><td style='padding:5px 0;color:#64748B;width:140px;'>Booking code</td><td style='padding:5px 0;font-weight:700;color:#0B1426;'>{html.escape(code)}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Room type</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(str(booking_doc.get('room_type') or ''))}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Dates</td><td style='padding:5px 0;color:#0B1426;'>{ci_str} ({check_in_time}) → {co_str} ({check_out_time}) · {nights} nights</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Guests</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(guests_str)}</td></tr>"
         f"{pay_row_html}"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Free cancel until</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(deadline_local)}</td></tr>"
-        "</table></td></tr>"
-        "<tr><td align='center' style='padding:0 28px 24px;'>"
-        f"<a href='{safe_manage}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['manage_btn']}</a>"
+        "<tr><td style='padding:5px 0;color:#64748B;'>Free cancel until</td><td "
+        "style='padding:5px 0;color:#0B1426;'>"
+        f"{html.escape(deadline_local)}"
+        "</td></tr></table></td></tr><tr><td align='center' style='padding:0 28px "
+        "24px;'><a href='"
+        f"{safe_manage}"
+        "' style='display:inline-block;background:#C9A24B;color:#0B1426;font-s"
+        "ize:14px;font-weight:700;text-decoration:none;padding:12px "
+        "24px;border-radius:10px;'>"
+        f"{tpl['manage_btn']}"
+        "</a>"
         f"{stay_btn_html}"
-        "</td></tr>"
-        "<tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px solid #EAE3D2;font-size:12px;color:#64748B;'>"
-        f"<div>{html.escape(policy_text)}</div>"
-        f"<div style='margin-top:6px;'>{safe_hotel} · {safe_addr} · {safe_phone}</div>"
-        "</td></tr></table></td></tr></table></body></html>"
+        "</td></tr><tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px "
+        "solid #EAE3D2;font-size:12px;color:#64748B;'><div>"
+        f"{html.escape(policy_text)}"
+        "</div><div style='margin-top:6px;'>"
+        f"{safe_hotel}"
+        " · "
+        f"{safe_addr}"
+        " · "
+        f"{safe_phone}"
+        "</div></td></tr></table></td></tr></table></body></html>"
     )
     text_body = (
         f"{hotel_name} — {heading}\n\n"
@@ -653,7 +796,11 @@ async def queue_booking_email(
         f"Room type: {booking_doc.get('room_type', '')}\n"
         f"Dates: {ci_str} ({check_in_time}) -> {co_str} ({check_out_time}) ({nights} nights)\n"
         f"Guests: {guests_str}\n"
-        + (f"Amount paid: {amount_paid_str} (Ref: {payment_ref or '—'})\n" if amount_paid_str else "")
+        + (
+            f"Amount paid: {amount_paid_str} (Ref: {payment_ref or '—'})\n"
+            if amount_paid_str
+            else ""
+        )
         + f"Free cancellation deadline: {deadline_local}\n"
         f"Policy: {policy_text}\n\n"
         f"Manage booking: {manage_url}\n"
@@ -699,25 +846,37 @@ _TABLE_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "table_confirmed": {
             "subject": "{hotel} — Table confirmed ({code})",
             "heading": "Your table is confirmed",
-            "intro": "Dear {name}, your reservation at {restaurant} is confirmed for {date} at {time} ({party_size} guests).",
+            ("intro"): (
+                "Dear {name}, your reservation at {restaurant} is confirmed for {date} at "
+                "{time} ({party_size} guests)."
+            ),
             "btn": "Manage reservation",
         },
         "table_requested": {
             "subject": "{hotel} — Table request received ({code})",
             "heading": "Table request received",
-            "intro": "Dear {name}, we have received your table request at {restaurant} for {date} at {time} ({party_size} guests). The restaurant will confirm shortly.",
+            ("intro"): (
+                "Dear {name}, we have received your table request at {restaurant} for "
+                "{date} at {time} ({party_size} guests). The restaurant will confirm shortly."
+            ),
             "btn": "View request",
         },
         "table_declined": {
             "subject": "{hotel} — Table request update ({code})",
             "heading": "Table request could not be confirmed",
-            "intro": "Dear {name}, unfortunately {restaurant} could not confirm your request for {date} at {time}. {reason_line}",
+            ("intro"): (
+                "Dear {name}, unfortunately {restaurant} could not confirm your request "
+                "for {date} at {time}. {reason_line}"
+            ),
             "btn": "View details",
         },
         "table_cancelled": {
             "subject": "{hotel} — Table reservation cancelled ({code})",
             "heading": "Table reservation cancelled",
-            "intro": "Dear {name}, your table reservation ({code}) at {restaurant} for {date} at {time} has been cancelled. {reason_line}",
+            ("intro"): (
+                "Dear {name}, your table reservation ({code}) at {restaurant} for {date} "
+                "at {time} has been cancelled. {reason_line}"
+            ),
             "btn": "View details",
         },
     },
@@ -725,25 +884,37 @@ _TABLE_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "table_confirmed": {
             "subject": "{hotel} — تم تأكيد طاولتك ({code})",
             "heading": "تم تأكيد حجز الطاولة",
-            "intro": "عزيزي {name}، تم تأكيد حجزك في {restaurant} بتاريخ {date} الساعة {time} ({party_size} ضيوف).",
+            ("intro"): (
+                "عزيزي {name}، تم تأكيد حجزك في {restaurant} بتاريخ {date} الساعة {time} "
+                "({party_size} ضيوف)."
+            ),
             "btn": "إدارة الحجز",
         },
         "table_requested": {
             "subject": "{hotel} — تم استلام طلب الطاولة ({code})",
             "heading": "تم استلام طلب الطاولة",
-            "intro": "عزيزي {name}، تم استلام طلبك في {restaurant} بتاريخ {date} الساعة {time} ({party_size} ضيوف). سيؤكد المطعم قريباً.",
+            ("intro"): (
+                "عزيزي {name}، تم استلام طلبك في {restaurant} بتاريخ {date} الساعة {time} "
+                "({party_size} ضيوف). سيؤكد المطعم قريباً."
+            ),
             "btn": "عرض الطلب",
         },
         "table_declined": {
             "subject": "{hotel} — تحديث طلب الطاولة ({code})",
             "heading": "تعذر تأكيد طلب الطاولة",
-            "intro": "عزيزي {name}، نعتذر عن عدم تمكن {restaurant} من تأكيد طلبك بتاريخ {date} الساعة {time}. {reason_line}",
+            ("intro"): (
+                "عزيزي {name}، نعتذر عن عدم تمكن {restaurant} من تأكيد طلبك بتاريخ {date} "
+                "الساعة {time}. {reason_line}"
+            ),
             "btn": "عرض التفاصيل",
         },
         "table_cancelled": {
             "subject": "{hotel} — تم إلغاء حجز الطاولة ({code})",
             "heading": "تم إلغاء حجز الطاولة",
-            "intro": "عزيزي {name}، تم إلغاء حجز طاولتك ({code}) في {restaurant} بتاريخ {date} الساعة {time}. {reason_line}",
+            ("intro"): (
+                "عزيزي {name}، تم إلغاء حجز طاولتك ({code}) في {restaurant} بتاريخ {date} "
+                "الساعة {time}. {reason_line}"
+            ),
             "btn": "عرض التفاصيل",
         },
     },
@@ -751,25 +922,37 @@ _TABLE_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "table_confirmed": {
             "subject": "{hotel} — टेबल कन्फर्म हो गई ({code})",
             "heading": "आपकी टेबल कन्फर्म हो गई है",
-            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) आपकी बुकिंग कन्फर्म हो गई है।",
+            ("intro"): (
+                "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) "
+                "आपकी बुकिंग कन्फर्म हो गई है।"
+            ),
             "btn": "बुकिंग प्रबंधित करें",
         },
         "table_requested": {
             "subject": "{hotel} — टेबल अनुरोध प्राप्त ({code})",
             "heading": "टेबल अनुरोध प्राप्त हुआ",
-            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) आपका अनुरोध प्राप्त हो गया है। रेस्तरां जल्द पुष्टि करेगा।",
+            ("intro"): (
+                "प्रिय {name}, {restaurant} में {date} को {time} बजे ({party_size} मेहमान) "
+                "आपका अनुरोध प्राप्त हो गया है। रेस्तरां जल्द पुष्टि करेगा।"
+            ),
             "btn": "अनुरोध देखें",
         },
         "table_declined": {
             "subject": "{hotel} — टेबल अनुरोध अपडेट ({code})",
             "heading": "टेबल अनुरोध कन्फर्म नहीं हो सका",
-            "intro": "प्रिय {name}, खेद है कि {restaurant} {date} को {time} बजे आपका अनुरोध कन्फर्म नहीं कर सका। {reason_line}",
+            ("intro"): (
+                "प्रिय {name}, खेद है कि {restaurant} {date} को {time} बजे आपका अनुरोध "
+                "कन्फर्म नहीं कर सका। {reason_line}"
+            ),
             "btn": "विवरण देखें",
         },
         "table_cancelled": {
             "subject": "{hotel} — टेबल बुकिंग रद्द ({code})",
             "heading": "टेबल बुकिंग रद्द हो गई",
-            "intro": "प्रिय {name}, {restaurant} में {date} को {time} बजे आपकी टेबल बुकिंग ({code}) रद्द कर दी गई है। {reason_line}",
+            ("intro"): (
+                "प्रिय {name}, {restaurant} में {date} को {time} बजे आपकी टेबल बुकिंग "
+                "({code}) रद्द कर दी गई है। {reason_line}"
+            ),
             "btn": "विवरण देखें",
         },
     },
@@ -777,25 +960,37 @@ _TABLE_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "table_confirmed": {
             "subject": "{hotel} — Столик подтверждён ({code})",
             "heading": "Ваш столик подтверждён",
-            "intro": "Уважаемый(ая) {name}, ваше бронирование в {restaurant} на {date} в {time} ({party_size} гостей) подтверждено.",
+            ("intro"): (
+                "Уважаемый(ая) {name}, ваше бронирование в {restaurant} на {date} в {time} "
+                "({party_size} гостей) подтверждено."
+            ),
             "btn": "Управление бронью",
         },
         "table_requested": {
             "subject": "{hotel} — Запрос на столик получен ({code})",
             "heading": "Запрос на столик получен",
-            "intro": "Уважаемый(ая) {name}, мы получили ваш запрос в {restaurant} на {date} в {time} ({party_size} гостей). Ресторан скоро подтвердит.",
+            ("intro"): (
+                "Уважаемый(ая) {name}, мы получили ваш запрос в {restaurant} на {date} в "
+                "{time} ({party_size} гостей). Ресторан скоро подтвердит."
+            ),
             "btn": "Посмотреть запрос",
         },
         "table_declined": {
             "subject": "{hotel} — Обновление по запросу столика ({code})",
             "heading": "Запрос на столик отклонён",
-            "intro": "Уважаемый(ая) {name}, к сожалению, {restaurant} не смог подтвердить ваш запрос на {date} в {time}. {reason_line}",
+            ("intro"): (
+                "Уважаемый(ая) {name}, к сожалению, {restaurant} не смог подтвердить ваш "
+                "запрос на {date} в {time}. {reason_line}"
+            ),
             "btn": "Подробнее",
         },
         "table_cancelled": {
             "subject": "{hotel} — Бронирование столика отменено ({code})",
             "heading": "Бронирование столика отменено",
-            "intro": "Уважаемый(ая) {name}, ваше бронирование ({code}) в {restaurant} на {date} в {time} отменено. {reason_line}",
+            ("intro"): (
+                "Уважаемый(ая) {name}, ваше бронирование ({code}) в {restaurant} на {date} "
+                "в {time} отменено. {reason_line}"
+            ),
             "btn": "Подробнее",
         },
     },
@@ -827,7 +1022,9 @@ async def queue_table_booking_email(
     time_str = str(table_booking.get("time") or "")
     party_size = int(table_booking.get("party_size") or 1)
     guest_name = str(table_booking.get("guest_name") or "Guest")
-    reason = str(table_booking.get("decline_reason") or table_booking.get("cancel_reason") or "").strip()
+    reason = str(
+        table_booking.get("decline_reason") or table_booking.get("cancel_reason") or ""
+    ).strip()
     reason_line = f"Reason: {reason}" if reason else ""
 
     subject = tpl["subject"].format(hotel=hotel_name, code=code)
@@ -843,32 +1040,72 @@ async def queue_table_booking_email(
     )
 
     btn_html = (
-        f"<a href='{html.escape(manage_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['btn']}</a>"
+        (
+            "<a href='"
+            f"{html.escape(manage_url, quote=True)}"
+            "' style='display:inline-block;background:#C9A24B;color:#0B1426;font-s"
+            "ize:14px;font-weight:700;text-decoration:none;padding:12px "
+            "24px;border-radius:10px;'>"
+            f"{tpl['btn']}"
+            "</a>"
+        )
         if manage_url
         else ""
     )
     html_body = (
-        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
-        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
-        "</td></tr>"
-        "<tr><td style='padding:28px 28px 14px;'>"
-        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
-        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
-        "</td></tr>"
-        "<tr><td style='padding:8px 28px 20px;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='background:#FAF8F4;border:1px solid #EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'>"
-        f"<tr><td style='padding:5px 0;color:#64748B;width:140px;'>Reservation code</td><td style='padding:5px 0;font-weight:700;color:#0B1426;'>{html.escape(code)}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Restaurant</td><td style='padding:5px 0;font-weight:600;color:#0B1426;'>{html.escape(restaurant_name)}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Date & time</td><td style='padding:5px 0;color:#0B1426;'>{html.escape(date_str)} at {html.escape(time_str)}</td></tr>"
-        f"<tr><td style='padding:5px 0;color:#64748B;'>Party size</td><td style='padding:5px 0;color:#0B1426;'>{party_size} guests</td></tr>"
-        "</table></td></tr>"
-        + (f"<tr><td align='center' style='padding:0 28px 24px;'>{btn_html}</td></tr>" if btn_html else "")
-        + "<tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px solid #EAE3D2;font-size:12px;color:#64748B;'>"
-        f"<div>{html.escape(hotel_name)} · {html.escape(hotel_address)} · {html.escape(hotel_phone)}</div>"
-        "</td></tr></table></td></tr></table></body></html>"
+        (
+            "<!doctype html><html><body "
+            "style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-syste"
+            'm,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0B1426;\'><table '
+            "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+            "style='padding:28px 16px;'><tr><td align='center'><table role='presentation' "
+            "width='100%' cellspacing='0' cellpadding='0' "
+            "style='max-width:580px;background:#FFFFFF;border:1px solid "
+            "#E5DEC9;border-radius:16px;overflow:hidden;'><tr><td "
+            "style='background:#0B1426;padding:22px 28px;border-bottom:2px solid "
+            "#C9A24B;'><span style='font-family:Georgia,\"Times New "
+            "Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>"
+            f"{html.escape(hotel_name)}"
+            "</span></td></tr><tr><td style='padding:28px 28px 14px;'><h1 style='margin:0 "
+            '0 8px;font-family:Georgia,"Times New Roman",serif;font-size:24px;color:#0B1426;\'>'
+            f"{html.escape(heading)}"
+            "</h1><p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>"
+            f"{html.escape(intro)}"
+            "</p></td></tr><tr><td style='padding:8px 28px 20px;'><table "
+            "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+            "style='background:#FAF8F4;border:1px solid "
+            "#EAE3D2;border-radius:12px;padding:16px 20px;font-size:13px;'><tr><td "
+            "style='padding:5px 0;color:#64748B;width:140px;'>Reservation code</td><td "
+            "style='padding:5px 0;font-weight:700;color:#0B1426;'>"
+            f"{html.escape(code)}"
+            "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Restaurant</td><td "
+            "style='padding:5px 0;font-weight:600;color:#0B1426;'>"
+            f"{html.escape(restaurant_name)}"
+            "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Date & time</td><td "
+            "style='padding:5px 0;color:#0B1426;'>"
+            f"{html.escape(date_str)}"
+            " at "
+            f"{html.escape(time_str)}"
+            "</td></tr><tr><td style='padding:5px 0;color:#64748B;'>Party size</td><td "
+            "style='padding:5px 0;color:#0B1426;'>"
+            f"{party_size}"
+            " guests</td></tr></table></td></tr>"
+        )
+        + (
+            f"<tr><td align='center' style='padding:0 28px 24px;'>{btn_html}</td></tr>"
+            if btn_html
+            else ""
+        )
+        + (
+            "<tr><td style='padding:16px 28px;background:#FAF8F4;border-top:1px solid "
+            "#EAE3D2;font-size:12px;color:#64748B;'><div>"
+            f"{html.escape(hotel_name)}"
+            " · "
+            f"{html.escape(hotel_address)}"
+            " · "
+            f"{html.escape(hotel_phone)}"
+            "</div></td></tr></table></td></tr></table></body></html>"
+        )
     )
     text_body = (
         f"{hotel_name} — {heading}\n\n"
@@ -914,99 +1151,24 @@ async def queue_table_booking_email(
     return "queued"
 
 
-async def queue_simple_stay_email(
-    tdb: TenantDatabase,
-    *,
-    hotel_doc: dict[str, Any],
-    to_email: str,
-    guest_name: str,
-    language: str,
-    email_type: str,
-    subject: str,
-    heading: str,
-    body_lines: list[str],
-    cta_label: str | None = None,
-    cta_url: str | None = None,
-    booking_code: str = "",
-) -> str:
-    """Queue a background stay modification email and record it in email_events."""
-    clean_email = to_email.strip()
-    if not clean_email:
-        return "skipped"
-    hotel_name = str(hotel_doc.get("name") or "Hotel")
-    lines_html = "".join(
-        f"<p style='margin:0 0 8px;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(line)}</p>"
-        for line in body_lines
-    )
-    cta_html = (
-        f"<tr><td align='center' style='padding:8px 28px 28px;'>"
-        f"<a href='{html.escape(cta_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{html.escape(cta_label or 'Continue')}</a>"
-        "</td></tr>"
-        if cta_url
-        else ""
-    )
-    html_body = (
-        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
-        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
-        "</td></tr>"
-        "<tr><td style='padding:28px 28px 16px;'>"
-        f"<h1 style='margin:0 0 12px;font-family:Georgia,\"Times New Roman\",serif;font-size:22px;color:#0B1426;'>{html.escape(heading)}</h1>"
-        f"<p style='margin:0 0 10px;font-size:14px;color:#0B1426;'>Dear {html.escape(guest_name)},</p>"
-        f"{lines_html}"
-        "</td></tr>"
-        f"{cta_html}"
-        "</table></td></tr></table></body></html>"
-    )
-    text_body = f"{hotel_name} — {heading}\n\nDear {guest_name},\n\n" + "\n".join(body_lines) + (f"\n\n{cta_url}\n" if cta_url else "\n")
-
-    now = datetime.now(UTC)
-    smtp_ready = is_smtp_configured()
-    event_doc = {
-        "booking_id": "",
-        "booking_code": booking_code,
-        "type": email_type,
-        "language": language,
-        "status": "queued" if smtp_ready else "failed",
-        "error": None if smtp_ready else "email not sent (SMTP not configured)",
-        "recipient_masked": mask_email(clean_email),
-        "subject": subject,
-        "attempts": 0,
-        "created_at": now,
-        "updated_at": now,
-    }
-    res = await tdb["email_events"].insert_one(event_doc)
-    if not smtp_ready:
-        return "not_configured"
-    asyncio.create_task(
-        _deliver_booking_email_with_retries(
-            hotel_id=tdb.hotel_id,
-            event_id=res.inserted_id,
-            to_email=clean_email,
-            from_name=hotel_name,
-            subject=subject,
-            text_body=text_body,
-            html_body=html_body,
-            ics_bytes=None,
-        )
-    )
-    return "queued"
-
-
 _FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
     "en": {
         "feedback_invite": {
             "subject": "{hotel} — How was your stay?",
             "heading": "Thank you for staying with us",
-            "intro": "Dear {name}, we hope you had a wonderful stay at {hotel}. Please take a minute to share your feedback.",
+            ("intro"): (
+                "Dear {name}, we hope you had a wonderful stay at {hotel}. Please take a "
+                "minute to share your feedback."
+            ),
             "btn": "Share your feedback",
         },
         "feedback_reminder": {
             "subject": "{hotel} — Reminder: share your stay feedback",
             "heading": "We value your thoughts",
-            "intro": "Dear {name}, we would still love to hear about your recent stay at {hotel}. Your feedback helps us improve.",
+            ("intro"): (
+                "Dear {name}, we would still love to hear about your recent stay at "
+                "{hotel}. Your feedback helps us improve."
+            ),
             "btn": "Rate your stay",
         },
     },
@@ -1014,7 +1176,10 @@ _FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "feedback_invite": {
             "subject": "{hotel} — كيف كانت إقامتك؟",
             "heading": "شكراً لإقامتك معنا",
-            "intro": "عزيزي {name}، نأمل أن تكون قد استمتعت بإقامتك في {hotel}. يسعدنا تخصيص دقيقة لمشاركة رأيك.",
+            ("intro"): (
+                "عزيزي {name}، نأمل أن تكون قد استمتعت بإقامتك في {hotel}. يسعدنا تخصيص "
+                "دقيقة لمشاركة رأيك."
+            ),
             "btn": "شاركنا رأيك",
         },
         "feedback_reminder": {
@@ -1028,7 +1193,10 @@ _FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "feedback_invite": {
             "subject": "{hotel} — आपका प्रवास कैसा रहा?",
             "heading": "हमारे साथ रुकने के लिए धन्यवाद",
-            "intro": "प्रिय {name}, आशा है {hotel} में आपका प्रवास शानदार रहा। कृपया एक मिनट निकालकर अपना अनुभव साझा करें।",
+            ("intro"): (
+                "प्रिय {name}, आशा है {hotel} में आपका प्रवास शानदार रहा। कृपया एक मिनट "
+                "निकालकर अपना अनुभव साझा करें।"
+            ),
             "btn": "फीडबैक दें",
         },
         "feedback_reminder": {
@@ -1042,13 +1210,19 @@ _FEEDBACK_EMAIL_COPY: dict[str, dict[str, dict[str, str]]] = {
         "feedback_invite": {
             "subject": "{hotel} — Как прошло ваше пребывание?",
             "heading": "Спасибо, что выбрали нас",
-            "intro": "Уважаемый(ая) {name}, надеемся, вам понравилось в {hotel}. Поделитесь, пожалуйста, впечатлением о проживании.",
+            ("intro"): (
+                "Уважаемый(ая) {name}, надеемся, вам понравилось в {hotel}. Поделитесь, "
+                "пожалуйста, впечатлением о проживании."
+            ),
             "btn": "Оставить отзыв",
         },
         "feedback_reminder": {
             "subject": "{hotel} — Напоминание: оцените ваше пребывание",
             "heading": "Нам важно ваше мнение",
-            "intro": "Уважаемый(ая) {name}, мы будем рады узнать ваше мнение о недавнем пребывании в {hotel}.",
+            ("intro"): (
+                "Уважаемый(ая) {name}, мы будем рады узнать ваше мнение о недавнем "
+                "пребывании в {hotel}."
+            ),
             "btn": "Оценить пребывание",
         },
     },
@@ -1078,20 +1252,30 @@ async def queue_feedback_email(
     intro = tpl["intro"].format(name=guest_name, hotel=hotel_name)
 
     html_body = (
-        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
-        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
-        "</td></tr>"
-        "<tr><td style='padding:28px 28px 16px;'>"
-        f"<h1 style='margin:0 0 8px;font-family:Georgia,\"Times New Roman\",serif;font-size:24px;color:#0B1426;'>{html.escape(heading)}</h1>"
-        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(intro)}</p>"
-        "</td></tr>"
-        "<tr><td align='center' style='padding:8px 28px 28px;'>"
-        f"<a href='{html.escape(feedback_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{tpl['btn']}</a>"
-        "</td></tr>"
-        "</table></td></tr></table></body></html>"
+        "<!doctype html><html><body "
+        "style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-syste"
+        'm,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0B1426;\'><table '
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='padding:28px 16px;'><tr><td align='center'><table role='presentation' "
+        "width='100%' cellspacing='0' cellpadding='0' "
+        "style='max-width:580px;background:#FFFFFF;border:1px solid "
+        "#E5DEC9;border-radius:16px;overflow:hidden;'><tr><td "
+        "style='background:#0B1426;padding:22px 28px;border-bottom:2px solid "
+        "#C9A24B;'><span style='font-family:Georgia,\"Times New "
+        "Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>"
+        f"{html.escape(hotel_name)}"
+        "</span></td></tr><tr><td style='padding:28px 28px 16px;'><h1 style='margin:0 "
+        '0 8px;font-family:Georgia,"Times New Roman",serif;font-size:24px;color:#0B1426;\'>'
+        f"{html.escape(heading)}"
+        "</h1><p style='margin:0;font-size:14px;line-height:1.6;color:#334155;'>"
+        f"{html.escape(intro)}"
+        "</p></td></tr><tr><td align='center' style='padding:8px 28px 28px;'><a href='"
+        f"{html.escape(feedback_url, quote=True)}"
+        "' style='display:inline-block;background:#C9A24B;color:#0B1426;font-s"
+        "ize:14px;font-weight:700;text-decoration:none;padding:12px "
+        "24px;border-radius:10px;'>"
+        f"{tpl['btn']}"
+        "</a></td></tr></table></td></tr></table></body></html>"
     )
     text_body = f"{hotel_name} — {heading}\n\n{intro}\n\n{feedback_url}\n"
 
@@ -1149,32 +1333,56 @@ async def queue_simple_stay_email(
         return "skipped"
     hotel_name = str(hotel_doc.get("name") or "Hotel")
     lines_html = "".join(
-        f"<p style='margin:0 0 8px;font-size:14px;line-height:1.6;color:#334155;'>{html.escape(line)}</p>"
+        (
+            "<p style='margin:0 0 8px;font-size:14px;line-height:1.6;color:#334155;'>"
+            f"{html.escape(line)}"
+            "</p>"
+        )
         for line in body_lines
     )
     cta_html = (
-        f"<tr><td align='center' style='padding:8px 28px 28px;'>"
-        f"<a href='{html.escape(cta_url, quote=True)}' style='display:inline-block;background:#C9A24B;color:#0B1426;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:10px;'>{html.escape(cta_label or 'Continue')}</a>"
-        "</td></tr>"
+        (
+            "<tr><td align='center' style='padding:8px 28px 28px;'><a href='"
+            f"{html.escape(cta_url, quote=True)}"
+            "' style='display:inline-block;background:#C9A24B;color:#0B1426;font-s"
+            "ize:14px;font-weight:700;text-decoration:none;padding:12px "
+            "24px;border-radius:10px;'>"
+            f"{html.escape(cta_label or 'Continue')}"
+            "</a></td></tr>"
+        )
         if cta_url
         else ""
     )
     html_body = (
-        "<!doctype html><html><body style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#0B1426;'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='padding:28px 16px;'><tr><td align='center'>"
-        "<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='max-width:580px;background:#FFFFFF;border:1px solid #E5DEC9;border-radius:16px;overflow:hidden;'>"
-        "<tr><td style='background:#0B1426;padding:22px 28px;border-bottom:2px solid #C9A24B;'>"
-        f"<span style='font-family:Georgia,\"Times New Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>{html.escape(hotel_name)}</span>"
-        "</td></tr>"
-        "<tr><td style='padding:28px 28px 16px;'>"
-        f"<h1 style='margin:0 0 12px;font-family:Georgia,\"Times New Roman\",serif;font-size:22px;color:#0B1426;'>{html.escape(heading)}</h1>"
-        f"<p style='margin:0 0 10px;font-size:14px;color:#0B1426;'>Dear {html.escape(guest_name)},</p>"
+        "<!doctype html><html><body "
+        "style='margin:0;padding:0;background:#F6F3EC;font-family:-apple-syste"
+        'm,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0B1426;\'><table '
+        "role='presentation' width='100%' cellspacing='0' cellpadding='0' "
+        "style='padding:28px 16px;'><tr><td align='center'><table role='presentation' "
+        "width='100%' cellspacing='0' cellpadding='0' "
+        "style='max-width:580px;background:#FFFFFF;border:1px solid "
+        "#E5DEC9;border-radius:16px;overflow:hidden;'><tr><td "
+        "style='background:#0B1426;padding:22px 28px;border-bottom:2px solid "
+        "#C9A24B;'><span style='font-family:Georgia,\"Times New "
+        "Roman\",serif;font-size:22px;font-weight:700;color:#FAF8F4;'>"
+        f"{html.escape(hotel_name)}"
+        "</span></td></tr><tr><td style='padding:28px 28px 16px;'><h1 style='margin:0 "
+        '0 12px;font-family:Georgia,"Times New '
+        "Roman\",serif;font-size:22px;color:#0B1426;'>"
+        f"{html.escape(heading)}"
+        "</h1><p style='margin:0 0 10px;font-size:14px;color:#0B1426;'>Dear "
+        f"{html.escape(guest_name)}"
+        ",</p>"
         f"{lines_html}"
         "</td></tr>"
         f"{cta_html}"
         "</table></td></tr></table></body></html>"
     )
-    text_body = f"{hotel_name} — {heading}\n\nDear {guest_name},\n\n" + "\n".join(body_lines) + (f"\n\n{cta_url}\n" if cta_url else "\n")
+    text_body = (
+        f"{hotel_name} — {heading}\n\nDear {guest_name},\n\n"
+        + "\n".join(body_lines)
+        + (f"\n\n{cta_url}\n" if cta_url else "\n")
+    )
 
     now = datetime.now(UTC)
     smtp_ready = is_smtp_configured()
