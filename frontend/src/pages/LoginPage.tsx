@@ -74,17 +74,17 @@ export function LoginPage() {
   }
 
   return (
-    <main className="relative grid min-h-[100svh] bg-navy-950 text-ivory lg:grid-cols-2">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 hidden w-[62%] bg-cover bg-center lg:block"
-        style={{
-          backgroundImage: "url('/loginbg.png')",
-          maskImage: "linear-gradient(to right, black 48%, transparent 100%)",
-        }}
-      />
+    <main className="grid min-h-[100svh] bg-navy-950 text-ivory lg:grid-cols-2">
+      <div className="relative hidden lg:block">
+        <img
+          src="/loginbg.png"
+          alt=""
+          fetchPriority="high"
+          className="absolute inset-5 h-[calc(100%-2.5rem)] w-[calc(100%-2.5rem)] rounded-2xl object-cover"
+        />
+      </div>
 
-      <section className="relative flex flex-col items-center justify-center px-5 py-10 lg:col-start-2">
+      <section className="flex flex-col items-center justify-center px-5 py-10">
         <Link to="/" className="mb-8 flex items-baseline gap-3">
           <span className="font-display text-4xl font-semibold tracking-tight text-ivory">
             Tamam
