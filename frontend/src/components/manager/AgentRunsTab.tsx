@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Skeleton } from "../ui";
@@ -38,6 +39,7 @@ const PAGE_SIZE = 20;
  * Manager read-only Agent runs tab showing LLM calls, tool executions, and fallbacks.
  */
 export function AgentRunsTab() {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [data, setData] = useState<AgentRunsResponse | null>(null);
   const [skip, setSkip] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -113,7 +115,7 @@ export function AgentRunsTab() {
                   </div>
                   <span className="font-mono tabular-nums text-muted">
                     {new Date(run.created_at).toLocaleString("en-GB", {
-                      timeZone: "Asia/Dubai",
+                      timeZone: zone,
                     })}
                   </span>
                 </div>

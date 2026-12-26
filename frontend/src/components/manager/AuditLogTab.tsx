@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { Download } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Input, Select, Skeleton, Table } from "../ui";
@@ -69,14 +70,15 @@ function formatDurationDelta(prevIso: string | null, currIso: string): string {
   return secs > 0 ? `+${mins}m ${secs}s` : `+${mins}m`;
 }
 
-function formatDubai(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Dubai" });
+function formatHotel(zone: string, iso: string): string {
+  return new Date(iso).toLocaleString("en-GB", { timeZone: zone });
 }
 
 /**
  * Manager Audit Log tab with filters, chronological per-task timeline, and CSV export.
  */
 export function AuditLogTab() {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [taskIdFilter, setTaskIdFilter] = useState("");
   const [actorTypeFilter, setActorTypeFilter] = useState("");
   const [actionFilter, setActionFilter] = useState("");
@@ -164,7 +166,7 @@ export function AuditLogTab() {
             {isTimeline ? `Task Timeline (${taskIdFilter.trim()})` : "Audit Trail"}
           </h2>
           <p className="mt-1 text-sm text-muted">
-            Append-only operational ledger in Dubai time with masked PII.
+            Append-only operational ledger in {zone} time with masked PII.
           </p>
         </div>
 
@@ -283,7 +285,7 @@ export function AuditLogTab() {
                       </div>
                       <div className="flex items-center gap-3 font-mono tabular-nums text-muted">
                         <span className="font-semibold text-success">{delta}</span>
-                        <span>{formatDubai(ev.timestamp)}</span>
+                        <span>{formatHotel(zone, ev.timestamp)}</span>
                       </div>
                     </div>
                     {ev.note && <p className="mt-1.5 text-ink">{ev.note}</p>}
@@ -308,7 +310,7 @@ export function AuditLogTab() {
                   {data.items.map((ev) => (
                     <tr key={ev.id} className="transition hover:bg-ivory">
                       <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-muted">
-                        {formatDubai(ev.timestamp)}
+                        {formatHotel(zone, ev.timestamp)}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono">
                         <button

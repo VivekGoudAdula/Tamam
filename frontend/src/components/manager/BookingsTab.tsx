@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Input, Modal, Table, Toast } from "../ui";
@@ -77,6 +78,7 @@ const STATUS_TONE: Record<BookingStatus, "warning" | "success" | "danger" | "neu
  * Manager Bookings page with status tabs, filters, detail view, audit trail, Release hold, and Cancel booking.
  */
 export function BookingsTab() {
+  const currency = useAuth().user?.hotel_currency || "";
   const [statusTab, setStatusTab] = useState<BookingStatus>("held");
   const [codeFilter, setCodeFilter] = useState("");
   const [roomTypeFilter, setRoomTypeFilter] = useState("");
@@ -299,7 +301,7 @@ export function BookingsTab() {
                     {formatStayRange(b.check_in, b.check_out, b.nights)}
                   </td>
                   <td className="px-3 py-2.5 font-mono text-xs font-semibold">
-                    {b.price_snapshot.currency || "AED"}{" "}
+                    {b.price_snapshot.currency || currency}{" "}
                     {Number(b.price_snapshot.total || 0).toLocaleString()}
                   </td>
                   <td className="px-3 py-2.5">

@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Input, Toast } from "../ui";
 import { ApiError, apiRequest } from "../../lib/api";
@@ -34,6 +35,7 @@ interface ApprovalsTabProps {
  * Manager Approvals tab with pending cards, approve/reject controls, history, and 5s polling.
  */
 export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [items, setItems] = useState<ApprovalItem[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -277,7 +279,7 @@ export function ApprovalsTab({ onPendingCountChange }: ApprovalsTabProps) {
                   <span className="font-mono tabular-nums text-muted">
                     {item.decided_at
                       ? new Date(item.decided_at).toLocaleString("en-GB", {
-                          timeZone: "Asia/Dubai",
+                          timeZone: zone,
                         })
                       : ""}
                   </span>

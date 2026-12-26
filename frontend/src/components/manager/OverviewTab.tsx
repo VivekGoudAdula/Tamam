@@ -149,12 +149,12 @@ function formatDrilldownTitle(metric: string, data: AnalyticsData | null): strin
     .join(" · ");
 }
 
-function fmtDubaiTime(iso: unknown): string {
+function fmtHotelTime(iso: unknown, timeZone: string): string {
   if (typeof iso !== "string") {
     return "–";
   }
   return new Date(iso).toLocaleString("en-GB", {
-    timeZone: "Asia/Dubai",
+    timeZone,
     month: "short",
     day: "2-digit",
     hour: "2-digit",
@@ -293,9 +293,9 @@ function KpiCard({
 }
 
 /**
- * Manager Overview tab: KPIs, 24h Dubai chart, breakdowns, workload, drilldowns, and live board.
+ * Manager Overview tab: KPIs, 24h hotel chart, breakdowns, workload, drilldowns, and live board.
  */
-export function OverviewTab() {
+export function OverviewTab({ zone }: { zone: string }) {
   const [range, setRange] = useState<RangeKey>("24h");
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [drilldown, setDrilldown] = useState<DrilldownResponse | null>(null);
@@ -343,7 +343,7 @@ export function OverviewTab() {
             Operations Overview
           </h2>
           <p className="mt-1 text-sm text-muted">
-            Live hotel request volume, SLA response times, and staff workload in Dubai time.
+            Live hotel request volume, SLA response times, and staff workload in {zone} time.
           </p>
         </div>
 
@@ -469,7 +469,7 @@ export function OverviewTab() {
             <Card className="lg:col-span-2">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-navy-950">
-                  Tasks created per hour (last 24h, Dubai time)
+                  Tasks created per hour (last 24h, {zone} time)
                 </h3>
                 <span className="text-[11px] text-muted">Click bar to drill down</span>
               </div>
@@ -680,7 +680,7 @@ export function OverviewTab() {
                       {String(item.title || item.summary || item.action || item.rule || item.id)}
                     </span>
                     <span className="font-mono tabular-nums text-slate-400">
-                      {fmtDubaiTime(item.created_at || item.timestamp)}
+                      {fmtHotelTime(item.created_at || item.timestamp, zone)}
                     </span>
                   </div>
                   <div className="mt-1 text-slate-400">

@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { AlertOctagon, CheckCircle2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Skeleton, Toast } from "../ui";
@@ -21,6 +22,7 @@ interface AlertsTabProps {
  * Manager Emergency Alerts view showing unacknowledged alerts with quick acknowledge.
  */
 export function AlertsTab({ onAlertsChanged }: AlertsTabProps) {
+  const zone = useAuth().user?.hotel_timezone || "UTC";
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -94,7 +96,7 @@ export function AlertsTab({ onAlertsChanged }: AlertsTabProps) {
                     <p className="mt-1 text-sm text-ink">{alert.summary}</p>
                     <p className="mt-1 font-mono text-[11px] tabular-nums text-muted">
                       {new Date(alert.created_at).toLocaleString("en-GB", {
-                        timeZone: "Asia/Dubai",
+                        timeZone: zone,
                       })}
                     </p>
                   </div>

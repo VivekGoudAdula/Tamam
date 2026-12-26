@@ -81,16 +81,16 @@ interface AlertItem {
   created_at: string;
 }
 
-function formatDubaiClock(): string {
+function formatHotelClock(timeZone: string): string {
   return new Date().toLocaleTimeString("en-GB", {
-    timeZone: "Asia/Dubai",
+    timeZone,
     hour: "2-digit",
     minute: "2-digit",
   });
 }
 
 /**
- * Manager application shell with collapsible sidebar, mobile bottom sheet, and Dubai top bar.
+ * Manager application shell with collapsible sidebar, mobile bottom sheet, and hotel clock.
  */
 export function ManagerPage() {
   const { user, logout, switchSessionToken } = useAuth();
@@ -100,7 +100,8 @@ export function ManagerPage() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
-  const [dubaiTime, setDubaiTime] = useState(formatDubaiClock);
+  const zone = user?.hotel_timezone || "UTC";
+  const [hotelTime, setHotelTime] = useState(() => formatHotelClock(zone));
 
   const pollStatus = useCallback(async () => {
     try {
@@ -119,13 +120,13 @@ export function ManagerPage() {
     void pollStatus();
     const timer = window.setInterval(() => {
       void pollStatus();
-      setDubaiTime(formatDubaiClock());
+      setHotelTime(formatHotelClock(zone));
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [pollStatus]);
+  }, [pollStatus, zone]);
 
   useEffect(() => {
-    if (!user || user.support_view || !user.hotel_id) return;
+    if (!user || user.support_view || !user.hotel_id || user.hotel_timezone) return;
     const syncKey = `tamam_loc_synced_${user.hotel_id}`;
     if (window.sessionStorage.getItem(syncKey)) return;
     window.sessionStorage.setItem(syncKey, "1");
@@ -369,7 +370,7 @@ export function ManagerPage() {
                 )}
               </div>
               <p className="text-[11px] text-muted">
-                Dubai time: <span className="font-mono tabular-nums">{dubaiTime}</span> (GST)
+                {zone} <span className="font-mono tabular-nums">{hotelTime}</span>
               </p>
             </div>
           </div>
@@ -431,7 +432,7 @@ export function ManagerPage() {
             )}
 
             <div key={activeTab} className="animate-slide-in">
-              {activeTab === "overview" && <OverviewTab />}
+              {activeTab === "overview" && <OverviewTab zone={zone} />}
               {activeTab === "board" && <TaskBoardTab />}
               {activeTab === "stay-access" && <StayAccessTab />}
               {activeTab === "team" && <TeamTab />}

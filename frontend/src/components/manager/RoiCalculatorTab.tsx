@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { Printer } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, Input } from "../ui";
@@ -12,6 +13,7 @@ interface SandboxTimingSummary {
  * Frontend-only ROI calculator with presets, visible formulas, sandbox benchmark, and print view.
  */
 export function RoiCalculatorTab() {
+  const currency = useAuth().user?.hotel_currency || "";
   const [rooms, setRooms] = useState(200);
   const [requestsPerDay, setRequestsPerDay] = useState(100);
   const [minutesPerRequest, setMinutesPerRequest] = useState(6);
@@ -74,7 +76,7 @@ export function RoiCalculatorTab() {
         <div>
           <h2 className="font-display text-3xl font-semibold text-navy-950">ROI Calculator</h2>
           <p className="mt-1 text-sm text-muted">
-            All values in AED · Estimates computed locally from typed inputs.
+            All values in {currency} · Estimates computed locally from typed inputs.
           </p>
         </div>
 
@@ -118,9 +120,9 @@ export function RoiCalculatorTab() {
               ["Requests / day", requestsPerDay, setRequestsPerDay],
               ["Coord. min / request", minutesPerRequest, setMinutesPerRequest],
               ["Time saved (%)", shareSavedPct, setShareSavedPct],
-              ["Staff cost / hr (AED)", costPerHour, setCostPerHour],
-              ["Price / room / mo (AED)", pricePerRoom, setPricePerRoom],
-              ["Min property fee (AED)", minFee, setMinFee],
+              [`Staff cost / hr (${currency})`, costPerHour, setCostPerHour],
+              [`Price / room / mo (${currency})`, pricePerRoom, setPricePerRoom],
+              [`Min property fee (${currency})`, minFee, setMinFee],
               ["Days / month", daysPerMonth, setDaysPerMonth],
             ] as const
           ).map(([label, val, setter]) => (
@@ -150,17 +152,17 @@ export function RoiCalculatorTab() {
           <div className="rounded-xl border border-line bg-ivory/70 p-4">
             <div className="text-xs text-muted">Labour value / mo</div>
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-navy-950">
-              AED {Math.round(labourValue).toLocaleString()}
+              {currency} {Math.round(labourValue).toLocaleString()}
             </div>
             <div className="mt-1 font-mono text-[10px] text-muted">
-              {hoursSaved.toFixed(1)} hrs × {costPerHour} AED
+              {hoursSaved.toFixed(1)} hrs × {costPerHour} {currency}
             </div>
           </div>
 
           <div className="rounded-xl border border-line bg-ivory/70 p-4">
             <div className="text-xs text-muted">Monthly price</div>
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-navy-950">
-              AED {monthlyPrice.toLocaleString()}
+              {currency} {monthlyPrice.toLocaleString()}
             </div>
             <div className="mt-1 font-mono text-[10px] text-muted">
               max({rooms} × {pricePerRoom}, {minFee})

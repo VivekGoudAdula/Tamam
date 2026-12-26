@@ -1,3 +1,4 @@
+import { useAuth } from "../../context/AuthContext";
 import { Eye, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, EmptyState, Modal, Skeleton, Table, Toast } from "../ui";
@@ -50,6 +51,8 @@ function formatCellValue(value: unknown): string {
  * Manager Sandbox Data tab with collection count cards, masked PII reveal, and reset modal.
  */
 export function SandboxDataTab() {
+  const { user } = useAuth();
+  const zone = user?.hotel_timezone || "UTC";
   const [summary, setSummary] = useState<DataSummaryResponse | null>(null);
   const [activeTab, setActiveTab] = useState<CollectionName>("rooms");
   const [pageData, setPageData] = useState<PagedDataResponse | null>(null);
@@ -130,11 +133,11 @@ export function SandboxDataTab() {
         <div>
           <h2 className="font-display text-3xl font-semibold text-navy-950">Sandbox Data</h2>
           <p className="mt-1 text-sm text-muted">
-            Deterministic synthetic hotel data for Al Noor Grand Dubai. Last reset:{" "}
+            Deterministic synthetic hotel data for {user?.hotel_name || "this hotel"}. Last reset:{" "}
             <span className="font-mono tabular-nums text-ink">
               {summary?.last_reset
                 ? new Date(summary.last_reset).toLocaleString("en-GB", {
-                    timeZone: "Asia/Dubai",
+                    timeZone: zone,
                   })
                 : "Never"}
             </span>
@@ -273,7 +276,7 @@ export function SandboxDataTab() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title="Reset sandbox data?"
-        subtitle="This wipes and recreates all synthetic hotel collections, tasks, and audit events for Al Noor Grand Dubai. User accounts and saved eval runs are preserved."
+        subtitle="This wipes and recreates all synthetic hotel collections, tasks, and audit events for this hotel. User accounts and saved eval runs are preserved."
       >
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setConfirmOpen(false)} disabled={resetting}>
