@@ -28,6 +28,7 @@ from app.policy import (
     match_restricted_action,
 )
 from app.safety import (
+    claims_dispatch,
     detect_card_number,
     detect_emergency,
     detect_prompt_injection,
@@ -86,6 +87,10 @@ AGENT_SYSTEM_PROMPT = (
     "requested_time, party_size).\n"
     "2. If a message contains multiple distinct issues or departments, split them into "
     "separate tasks (one per department/issue).\n"
+    "Read-only checks do not dispatch work. Call create_task for each actionable issue before "
+    "asking about missing details of a separate issue. Never report a dispatch without a "
+    "successful write.\n"
+    "Route taxi requests to front_desk. Do not invent a hotel transport policy or promise pickup.\n"
     "3. Always call get_open_requests first before creating any task. If the same request "
     "is already open for this room, do NOT create a duplicate; tell the guest it is "
     "already in progress.\n"
@@ -1508,6 +1513,7 @@ async def run_guest_agent(
     error_text: str | None = None
     fallback_used = False
 
+    corrected_dispatch = False
     try:
         for _round in range(MAX_TOOL_ROUNDS):
             assistant_msg = None
@@ -1546,6 +1552,17 @@ async def run_guest_agent(
             tool_calls = assistant_msg.get("tool_calls") or []
             if not tool_calls:
                 reply_text = str(assistant_msg.get("content") or "").strip()
+                if not created_tasks and not created_approvals and claims_dispatch(reply_text):
+                    reply_text = ""
+                    if corrected_dispatch:
+                        error_text = "Unverified dispatch claim"
+                        break
+                    corrected_dispatch = True
+                    messages.append({"role":"system","content":(
+                        "No work order was created. Use the required tools for actionable work, "
+                        "or ask for clarification without claiming dispatch."
+                    )})
+                    continue
                 break
 
             messages.append(

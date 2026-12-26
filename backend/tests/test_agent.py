@@ -143,3 +143,22 @@ async def test_live(lab, monkeypatch):
     assert await lab.db["tasks"].find_one({"department": "housekeeping"})
     assert await lab.db["approvals"].find_one({"status": "pending"})
     assert not await lab.db["agent_runs"].count_documents({"fallback_used": True})
+
+
+async def test_dispatch_requires_write(lab, monkeypatch):
+    from app.eval_checks import evaluate_scenario
+
+    guest = await arrive(lab)
+    claim = "I’ve arranged for two extra towels and asked our engineering team."
+    replies = []
+
+    async def pretend(**kwargs):
+        replies.append(True)
+        return {"content": claim}
+
+    monkeypatch.setattr("app.agent.chat_completion", pretend)
+    result = ok(await lab.api.post("/guest/chat", headers=guest, json={"message": TOWELS}))
+    assert len(replies) == 2
+    assert claim not in result["reply"]
+    assert "ungrounded_dispatch" in evaluate_scenario({}, {"reply": claim})[2]
+    assert evaluate_scenario({}, {"reply": "Can I arrange towels?"})[0]
