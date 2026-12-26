@@ -17,11 +17,14 @@ from bson import ObjectId
 
 from app.config import Settings, get_settings
 
+demo_base = os.environ.get("APP_BASE_URL")
 for key in tuple(os.environ):
     if key.lower() in Settings.model_fields:
         del os.environ[key]
 Settings.model_config["env_file"] = None
 cfg = get_settings()
+if demo_base:
+    os.environ["APP_BASE_URL"] = demo_base
 cfg.jwt_secret = secrets.token_hex(32)
 cfg.cashfree_secret_key = secrets.token_hex(32)
 cfg.cashfree_app_id = "test"
@@ -39,12 +42,17 @@ from app.tenant import tenant_db  # noqa: E402
 
 
 @pytest.fixture(scope="session")
-def mongo(tmp_path_factory):
+def mongo(tmp_path_factory, pytestconfig):
     binary = shutil.which("mongod") or str(Path(sys.prefix) / "mongod.exe")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    path = tmp_path_factory.mktemp("mongo")
+    if pytestconfig.getoption("--river-state"):
+        path = Path(__file__).resolve().parents[1] / ".venv" / "river-demo"
+        path.mkdir(parents=True, exist_ok=True)
+        cfg.db_name = "tamam_e2e_river"
+    else:
+        path = tmp_path_factory.mktemp("mongo")
     proc = subprocess.Popen(
         [
             binary,
@@ -69,12 +77,13 @@ def mongo(tmp_path_factory):
             pytest.fail("Local mongod did not start")
         yield f"mongodb://127.0.0.1:{port}/?directConnection=true"
     finally:
-        proc.terminate()
+        if proc.poll() is None:
+            proc.terminate()
         proc.wait(timeout=15)
 
 
 @pytest_asyncio.fixture
-async def lab(mongo, monkeypatch, caplog, time_machine):
+async def lab(mongo, monkeypatch, caplog, time_machine, pytestconfig):
     from datetime import UTC, datetime
 
     time_machine.move_to(datetime.now(UTC), tick=True)
@@ -113,7 +122,10 @@ async def lab(mongo, monkeypatch, caplog, time_machine):
     monkeypatch.setattr(CashfreePaymentAdapter, "get_status", status)
     monkeypatch.setattr(CashfreePaymentAdapter, "refund", refund)
     try:
-        if "hotels" not in await raw.list_collection_names():
+        check = pytestconfig.getoption("--river-state") == "check"
+        if check:
+            pass
+        elif "hotels" not in await raw.list_collection_names():
             await ensure_all_indexes(raw)
         else:
             for name in await raw.list_collection_names():
@@ -129,8 +141,11 @@ async def lab(mongo, monkeypatch, caplog, time_machine):
             currency="INR",
             modules=dict(booking=True, tables=True, feedback=True, leads_concierge=True),
         )
-        await raw.hotels.insert_one(hotel)
-        db = tenant_db(raw, str(hotel["_id"]))
+        if check:
+            hotel = await raw.hotels.find_one({"slug": "river"}) or {}
+        else:
+            await raw.hotels.insert_one(hotel)
+        db = tenant_db(raw, str(hotel.get("_id", "missing")))
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as api:
@@ -166,6 +181,7 @@ def scripted(lab, monkeypatch):
 
 
 def pytest_addoption(parser):
+    parser.addoption("--river-state", choices=["reset", "check"])
     parser.addoption("--journey-runs", type=int, default=1)
 
 

@@ -8,8 +8,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from demo_data import login, seed_river
 from playwright.async_api import async_playwright, expect
-from test_journey import TOWELS, paid, user, wait_mail
+from test_journey import TOWELS, paid, wait_mail
 
 from app.checkout_feedback_service import process_checkout_and_feedback_tick
 from app.recovery import run_recovery_tick
@@ -98,6 +99,7 @@ async def test_ui(lab, scripted, iteration, ui_build):
             await shot(page, "00-hold", "Room held for you")
             await page.close()
 
+        await seed_river(lab)
         manage, stay = await paid(lab, before_payment=countdown)
         public = await page_for("/h/river")
         await shot(public, "01-hotel", "River House")
@@ -115,14 +117,15 @@ async def test_ui(lab, scripted, iteration, ui_build):
         await shot(guest, "04-guest", "Please check your request.")
         await expect(guest.get_by_text(TOWELS, exact=True)).to_have_count(1)
         await run_recovery_tick(lab.db)
-        staff = await user(lab.db, "staff", "Mira", "housekeeping")
+        await lab.db["staff"].update_one({"name": "Mira"}, {"$set": {"shift_toggle": "started"}})
+        staff = await login(lab, "mira")
         await run_recovery_tick(lab.db)
         worker = await page_for("/staff", staff)
         await shot(worker, "05-staff", "Acknowledge")
         await worker.get_by_text("Acknowledge", exact=True).click()
         await worker.get_by_text("Undo", exact=True).click()
         await expect(worker.get_by_text("Acknowledge", exact=True)).to_be_visible()
-        manager = await page_for("/manager", await user(lab.db, "manager", "Robin"))
+        manager = await page_for("/manager", await login(lab, "robin"))
         await expect(manager.locator("body")).to_contain_text("Open now")
         await shot(manager, "06-manager", "Asia/Kolkata")
         await manager.get_by_text("Task board", exact=True).click()

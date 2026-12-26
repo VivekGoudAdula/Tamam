@@ -49,6 +49,8 @@ async def user(db, role, name, department=None):
 
 
 async def prepare(lab):
+    if hasattr(lab, "booking"):
+        return lab.booking
     db = lab.db
     await db["settings"].insert_one({"key": "public_page", "published": True})
     await db["room_types"].insert_one(dict(name="Garden", capacity=2, nightly_rate=1200))
