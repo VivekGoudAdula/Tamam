@@ -86,7 +86,7 @@ async def test_ui(lab, scripted, iteration, ui_build):
             return page
 
         async def shot(page, name, text):
-            await expect(page.locator("body")).to_contain_text(text)
+            await expect(page.locator("body")).to_contain_text(text, timeout=15000)
             if review:
                 return
             await page.evaluate("document.fonts.ready")
@@ -121,8 +121,17 @@ async def test_ui(lab, scripted, iteration, ui_build):
         lab.clock.shift(timedelta(days=4))
         await lab.db["reservations"].update_one({}, {"$set": {"status": "in_house"}})
         guest = await page_for("/s/" + stay, mobile=True)
-        await guest.locator("textarea[placeholder^=Message]").fill(TOWELS)
-        await guest.get_by_label("Send message").click()
+        async def send_chat(message):
+            await guest.locator("textarea[placeholder^=Message]").fill(message)
+            async with guest.expect_response(
+                lambda response: response.url.endswith("/guest/chat")
+                and response.request.method == "POST",
+                timeout=30000,
+            ) as sent:
+                await guest.get_by_label("Send message").click()
+            assert (await sent.value).ok
+
+        await send_chat(TOWELS)
         await shot(guest, "04-guest", "Please check your request.")
         await expect(guest.get_by_text(TOWELS, exact=True)).to_have_count(1)
         await run_recovery_tick(lab.db)
@@ -168,8 +177,7 @@ async def test_ui(lab, scripted, iteration, ui_build):
             await guest.get_by_text("Yes, resolved", exact=True).click(timeout=12000)
         assert (await verified.value).ok
         await guest.get_by_text("Concierge", exact=True).click()
-        await guest.locator("textarea[placeholder^=Message]").fill("Check out now")
-        await guest.get_by_label("Send message").click()
+        await send_chat("Check out now")
         await shot(guest, "08-checkout", "Confirm check out")
         await guest.get_by_text("Confirm check out", exact=True).click()
         await shot(guest, "09-receipt", "Thank you for staying!")

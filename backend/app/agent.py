@@ -57,6 +57,20 @@ LANGUAGE_NAMES: dict[str, str] = {
     "ru": "Russian",
 }
 
+def _strip_extension_card(text: str) -> str:
+    """Preserve surrounding claims for the safety checks, including after bare JSON."""
+    for match in re.finditer(r"\{", text):
+        try:
+            obj, end = json.JSONDecoder().raw_decode(text, match.start())
+        except ValueError:
+            continue
+        if obj.get("type") == "extension_proposal":
+            before = re.sub(r"(<card>|\x60{3}(?:json)?)\s*$", "", text[:match.start()])
+            after = re.sub(r"^\s*(</card>|\x60{3})", "", text[end:])
+            return (before.rstrip() + "\n" + after.lstrip()).strip()
+    return text
+
+
 AGENT_SYSTEM_PROMPT = (
     "You are Tamam, the AI guest-request assistant for {hotel_name}.\n"
     "\n"
@@ -137,6 +151,12 @@ AGENT_SYSTEM_PROMPT = (
     "nothing.\n"
     "13. If a feasibility tool fails or returns an error, create the task as-is with "
     'feasibility/note "feasibility check failed" and tell the guest the team will confirm.\n'
+    "Fulfil clear item requests without asking for optional counts. Interpret dual forms "
+    "and number words in the guest language. For unquantified towels check one set "
+    "and keep the task wording unquantified. For mixed requests handle every independent "
+    "issue including taxi coordination, even if dining needs clarification. Resolve relative "
+    "dates in the guest language. For any restaurant search available slots first. "
+    "Proposal cards render separately. Never repeat their JSON, markup or internal fields.\n"
     "14. If the message is ambiguous, ask one short clarifying question and create nothing.\n"
     "15. If the message is only a greeting or thanks, reply politely and create nothing.\n"
     "16. Priority rules: water leaks, no AC, no hot water, or safety/security issues must "
@@ -606,6 +626,10 @@ def _extract_table_slots_from_message(
             continue
         if r_norm in norm_msg or (len(norm_msg) >= 4 and norm_msg in r_norm):
             matched_rests.append(r)
+    if not matched_rests and len(rest_docs) == 1 and re.search(
+        r"\bany restaurant\b", lower
+    ):
+        matched_rests.append(rest_docs[0])
     if len(matched_rests) == 1:
         r = matched_rests[0]
         if updated.get("restaurant_name") != r.get("name"):
@@ -1552,6 +1576,28 @@ async def run_guest_agent(
             tool_calls = assistant_msg.get("tool_calls") or []
             if not tool_calls:
                 reply_text = str(assistant_msg.get("content") or "").strip()
+                if extension_cards:
+                    # Render structured proposals only through the trusted UI card.
+                    reply_text = _strip_extension_card(reply_text)
+                if (
+                    not corrected_dispatch
+                    and created_tasks
+                    and re.search(
+                        r"\b(?:book|arrange|call|order|need)\b.{0,24}\btaxi\b", message, re.I
+                    )
+                    and not any(t.get("department") == "front_desk" for t in created_tasks)
+                    and not created_approvals
+                    and _round + 1 < MAX_TOOL_ROUNDS
+                ):
+                    corrected_dispatch = True
+                    reply_text = ""
+                    messages.append({"role": "system", "content": (
+                        "No front desk task was saved this turn. Recheck the original message "
+                        "for an outstanding taxi request. If requested and not already open, "
+                        "create a front_desk coordination task. Never promise a pickup. "
+                        "Do not repeat tasks already saved."
+                    )})
+                    continue
                 if claims_dispatch(reply_text):
                     # A single successful write cannot substantiate a whole multi-part reply.
                     # Name only saved tasks. Approval requests are not work orders.

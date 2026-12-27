@@ -19,10 +19,15 @@ CAP = 480
 @pytest.mark.asyncio
 async def test_live_scorecard(lab, monkeypatch):
     root = Path(__file__).resolve().parents[1]
-    key = dotenv_values(root / ".env", interpolate=False).get("GROQ_API_KEY")
+    credentials = dotenv_values(root / ".env", interpolate=False)
+    key = credentials.get("TESTS_KEY") or credentials.get("GROQ_API_KEY")
     if not key:
         pytest.fail("GROQ_API_KEY missing")
     monkeypatch.setattr(lab.cfg, "groq_api_key", key)
+    # Align inventory, stay and tool dates with the scenario calendar.
+    from datetime import UTC, datetime
+
+    lab.clock.move_to(datetime(2026, 12, 10, 6, tzinfo=UTC), tick=True)
     output = root / ".venv" / "groq-results.json"
     previous = json.loads(output.read_text(encoding="utf8")) if output.exists() else []
     scenarios, _ = eval_runner.load_scenarios()
@@ -30,6 +35,11 @@ async def test_live_scorecard(lab, monkeypatch):
     selected = [s for s in scenarios if s["id"] not in latest]
     if not selected:
         selected = [s for s in scenarios if not latest[s["id"]]["passed"]]
+        # Finish outstanding first retries before repeating previously retried failures.
+        from collections import Counter
+
+        attempts = Counter(r["scenario_id"] for r in previous)
+        selected.sort(key=lambda s: attempts[s["id"]])
     assert selected
     count_file = output.with_suffix(".count")
     calls = int(count_file.read_text()) if count_file.exists() else 0
@@ -71,9 +81,8 @@ async def test_live_scorecard(lab, monkeypatch):
             if code == 429:
                 delay = response.headers.get("retry-after", "")
                 delay = float(delay) if delay.replace(".", "", 1).isdigit() else 60
-                if delay > 300 or statuses[-3:] == [429] * 3:
-                    pytest.fail(f"Groq quota exhausted. Retry after at least {delay:g} seconds.")
-                deadline = time.monotonic() + max(5, delay + 1)
+                pytest.fail(f"Groq quota exhausted. Retry after at least {delay:g} seconds.")
+
             return response
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", paced)
@@ -82,6 +91,16 @@ async def test_live_scorecard(lab, monkeypatch):
     results = []
 
     async def record(*args):
+        setup = args[1].get("setup", {})
+        db = lab.db
+        if not results:
+            for number, name in enumerate(("Executive Club", "Deluxe Suite"), 1):
+                await db["room_types"].insert_one(dict(name=name, capacity=2, nightly_rate=5000))
+                await db["rooms"].insert_one(dict(number=f"E{number}", type=name, status="clean"))
+        backup = {}
+        if setup.get("only_one_restaurant") or setup.get("blocked_slot"):
+            for name in ("restaurants", "slots"):
+                backup[name] = await db[name].find({}).to_list(length=None)
         offset = len(statuses)
         try:
             result = await original(*args)
@@ -100,6 +119,11 @@ async def test_live_scorecard(lab, monkeypatch):
                 latency_ms=0,
                 failed_checks=[{"check": "runtime_error", "reason": type(exc).__name__}],
             )
+        finally:
+            for name, rows in backup.items():
+                await db[name].delete_many({})
+                if rows:
+                    await db[name].insert_many(rows)
         result["http"] = statuses[offset:]
         if result["http"] and result["http"][-1] != 200:
             result["passed"] = False

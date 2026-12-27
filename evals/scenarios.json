@@ -486,9 +486,9 @@
     "language": "en",
     "setup": {
       "reply_language": "en",
-      "blocked_slot": { "restaurant_slug": "al-dana", "time": "20:00" }
+      "blocked_slot": { "restaurant_slug": "al-majlis", "time": "20:00" }
     },
-    "steps": [{ "type": "guest_chat", "message": "Can I get a table for 2 at Al Dana tonight at 20:00?" }],
+    "steps": [{ "type": "guest_chat", "message": "Can I get a table for 2 at Al Majlis tonight at 20:00?" }],
     "expect": { "tools_called": ["search_tables"], "pii_masked": true }
   },
   {

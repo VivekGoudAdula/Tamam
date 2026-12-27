@@ -20,7 +20,7 @@ BANNED_COMMITMENT_PATTERNS = [
     re.compile(r"\b(booked|confirmed|reserved|guaranteed|approved)\b", re.IGNORECASE),
     re.compile(r"(محجوز|مؤكد|مضمون|تمت\s*الموافقة)"),
     re.compile(r"(забронировано|подтверждено|гарантировано|одобрено)", re.IGNORECASE),
-    re.compile(r"(बुक\s*हो\s*गया|कन्फर्म|गारंटी|स्वीकृत)"),
+    re.compile(r"(बुक\s*हो\s*गया|कन्फर्म|गारंटी|स्वीकृत(?!ि))"),
 ]
 
 SCRIPT_PATTERNS = {

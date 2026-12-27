@@ -345,7 +345,8 @@ async def trigger_emergency_escalation(
 def claims_dispatch(text: str) -> bool:
     """Detect affirmative first-person dispatch claims that require a persisted action."""
     return bool(re.search(
-        r"\b(?:i|we)(?:['’]ve| have)?\s+(?:already\s+)?"
+        r"\b(?:ваш\s+)?запрос\b[^.!?\n]{0,160}?(?<!не )\bотправлен\b|"
+        r"\b(?:i|we)(?:['’]ve| have)?\s+(?:(?:already|also)\s+)?"
         r"(?:arranged|dispatched|notified|contacted|assigned|sent (?:the|a|your) request|"
         r"asked (?:our |the )?(?:team|engineering|maintenance|housekeeping|front desk)|"
         r"sent (?:it|this|your request|a request) to (?:the )?"
