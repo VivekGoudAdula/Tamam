@@ -162,3 +162,27 @@ async def test_dispatch_requires_write(lab, monkeypatch):
     assert claim not in result["reply"]
     assert "ungrounded_dispatch" in evaluate_scenario({}, {"reply": claim})[2]
     assert evaluate_scenario({}, {"reply": "Can I arrange towels?"})[0]
+
+
+@pytest.mark.parametrize("prompt", [TOWELS, "Late checkout"])
+async def test_partial_dispatch_receipt(lab, scripted, monkeypatch, prompt):
+    from app import agent
+
+    guest = await arrive(lab)
+    original = agent.chat_completion
+
+    async def overpromise(**kwargs):
+        msg = await original(**kwargs)
+        if not msg.get("tool_calls"):
+            msg["content"] = "I've sent this to housekeeping and notified engineering."
+        return msg
+
+    monkeypatch.setattr(agent, "chat_completion", overpromise)
+    result = ok(await lab.api.post("/guest/chat", headers=guest, json={"message": prompt}))
+    assert "engineering" not in result["reply"]
+    if prompt == TOWELS:
+        task = await lab.db["tasks"].find_one({"department": "housekeeping"})
+        assert result["reply"] == "Request recorded: " + task["title"]
+    else:
+        assert not result["tasks_created"]
+        assert "pending" in result["reply"]

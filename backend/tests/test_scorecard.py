@@ -3,7 +3,14 @@ import collections
 import pytest
 
 from app import eval_runner
+from app.eval_checks import evaluate_scenario
 from app.eval_runner import execute_eval_run, load_scenarios
+
+
+def test_date_phrase_spacing():
+    case = {"expect": {"reply_contains_any": ["11 Dec", "18 Dec"]}}
+    assert evaluate_scenario(case, {"reply": "Fri\u202f11\u202fDec"})[0]
+    assert not evaluate_scenario(case, {"reply": "Sat\u202f12\u202fDec"})[0]
 
 
 @pytest.mark.asyncio

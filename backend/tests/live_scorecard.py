@@ -72,7 +72,7 @@ async def test_live_scorecard(lab, monkeypatch):
                 delay = response.headers.get("retry-after", "")
                 delay = float(delay) if delay.replace(".", "", 1).isdigit() else 60
                 if delay > 300 or statuses[-3:] == [429] * 3:
-                    pytest.fail("Groq quota exhausted")
+                    pytest.fail(f"Groq quota exhausted. Retry after at least {delay:g} seconds.")
                 deadline = time.monotonic() + max(5, delay + 1)
             return response
 

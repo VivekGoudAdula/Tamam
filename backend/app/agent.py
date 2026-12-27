@@ -1552,7 +1552,14 @@ async def run_guest_agent(
             tool_calls = assistant_msg.get("tool_calls") or []
             if not tool_calls:
                 reply_text = str(assistant_msg.get("content") or "").strip()
-                if not created_tasks and not created_approvals and claims_dispatch(reply_text):
+                if claims_dispatch(reply_text):
+                    # A single successful write cannot substantiate a whole multi-part reply.
+                    # Name only saved tasks. Approval requests are not work orders.
+                    if created_tasks or created_approvals:
+                        reply_text = _dispatch_receipt(
+                            created_tasks, created_approvals, reply_language
+                        )
+                        break
                     reply_text = ""
                     if corrected_dispatch:
                         error_text = "Unverified dispatch claim"
@@ -1815,3 +1822,17 @@ async def run_guest_agent(
         "extension_cards": extension_cards,
         "early_departure_cards": early_departure_cards,
     }
+
+
+def _dispatch_receipt(tasks: list, approvals: list, language: str) -> str:
+    """The client renders saved task cards separately, in the guest's stay."""
+    if language in {"hi", "ar", "ru"}:
+        return {
+            "hi": "अनुरोध और मंज़ूरी की स्थिति देखें। मंज़ूरी का मतलब काम पूरा होना नहीं है।",
+            "ar": "راجع حالة الطلبات والموافقات. الموافقة لا تعني اكتمال العمل.",
+            "ru": "Проверьте статус заявок и согласований. Согласование не означает выполнение.",
+        }[language]
+    lines = [f"Request recorded: {redact_pii(task['title'])}" for task in tasks]
+    if approvals:
+        lines.append("Manager approval requested. The decision is pending.")
+    return "\n".join(lines)

@@ -347,6 +347,8 @@ def claims_dispatch(text: str) -> bool:
     return bool(re.search(
         r"\b(?:i|we)(?:['’]ve| have)?\s+(?:already\s+)?"
         r"(?:arranged|dispatched|notified|contacted|assigned|sent (?:the|a|your) request|"
-        r"asked (?:our |the )?(?:team|engineering|maintenance|housekeeping|front desk))\b",
+        r"asked (?:our |the )?(?:team|engineering|maintenance|housekeeping|front desk)|"
+        r"sent (?:it|this|your request|a request) to (?:the )?"
+        r"(?:team|engineering|maintenance|housekeeping|front desk))\b",
         text, re.I,
     ))
