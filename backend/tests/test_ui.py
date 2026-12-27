@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,7 +30,9 @@ def ui_build(tmp_path_factory):
 
 @pytest.mark.asyncio
 async def test_ui(lab, scripted, iteration, ui_build):
-    SHOTS.mkdir(exist_ok=True)
+    review = os.getenv("TAMAM_REVIEW") == "1"
+    if not review:
+        SHOTS.mkdir(exist_ok=True)
     errors = []
 
     async def dispatch(route):
@@ -58,7 +61,7 @@ async def test_ui(lab, scripted, iteration, ui_build):
             await route.fulfill(path=file if file.is_file() else ui_build / "index.html")
 
     async with async_playwright() as p:
-        demo = os.getenv("TAMAM_DEMO") == "1"
+        demo = review or os.getenv("TAMAM_DEMO") == "1"
         browser = await p.chromium.launch(
             channel=os.getenv("TAMAM_BROWSER") or None,
             headless=not demo,
@@ -84,11 +87,17 @@ async def test_ui(lab, scripted, iteration, ui_build):
 
         async def shot(page, name, text):
             await expect(page.locator("body")).to_contain_text(text)
+            if review:
+                return
             await page.evaluate("document.fonts.ready")
-            if demo:
+            if demo and not review:
                 await page.bring_to_front()
                 await page.wait_for_timeout(7000)
-            await page.screenshot(path=SHOTS / (name + ".png"), animations="disabled")
+            # Publish complete captures without truncating the previous run's file.
+            with tempfile.TemporaryDirectory(dir=SHOTS) as folder:
+                capture = Path(folder) / (name + ".png")
+                await page.screenshot(path=capture, animations="disabled")
+                capture.replace(SHOTS / capture.name)
 
         async def countdown(token):
             page = await page_for("/bookings/" + token)
@@ -126,10 +135,22 @@ async def test_ui(lab, scripted, iteration, ui_build):
         await worker.get_by_text("Undo", exact=True).click()
         await expect(worker.get_by_text("Acknowledge", exact=True)).to_be_visible()
         manager = await page_for("/manager", await login(lab, "robin"))
+        await manager.get_by_text("Overview", exact=True).first.click()
         await expect(manager.locator("body")).to_contain_text("Open now")
         await shot(manager, "06-manager", "Asia/Kolkata")
         await manager.get_by_text("Task board", exact=True).click()
         await shot(manager, "07-board", "Deliver 2 towels")
+        if review:
+            # Keep Playwright's event loop running while the reviewer uses the
+            # isolated, already authenticated guest, staff and manager contexts.
+            import asyncio
+
+            print("Explore the four windows. Press Enter in this terminal to exit.", flush=True)
+            try:
+                await asyncio.to_thread(input)
+            finally:
+                await browser.close()
+            return
         assert (await lab.raw.hotels.find_one({}))["timezone"] == "Asia/Kolkata"
         for label, suffix in (("Acknowledge", "/acknowledge"), ("Done", "/complete")):
             if label == "Done":

@@ -7,6 +7,30 @@ on:
     branches: [main]
 
 jobs:
+  application-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          curl -fsSLo mongo.tgz https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2204-8.0.5.tgz
+          curl -fsSL https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2204-8.0.5.tgz.sha256 | awk '{print $1 "  mongo.tgz"}' | sha256sum -c -
+          tar -xzf mongo.tgz --strip-components=2 --wildcards '*/bin/mongod'
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: npm ci && node build-test.mjs
+        working-directory: frontend
+      - run: |
+          python -m pip install -r requirements-test.txt
+          python -m playwright install --with-deps chromium
+          python -m pytest -q
+        working-directory: backend
+
   backend-lint:
     name: Backend Lint
     runs-on: ubuntu-latest

@@ -1,0 +1,17 @@
+"""Launch a temporary, isolated role walkthrough with no production credentials."""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+frontend = root / "frontend"
+if not (frontend / "node_modules" / "vite").is_dir():
+    subprocess.run([shutil.which("npm") or "npm", "ci"], cwd=frontend, check=True)
+subprocess.run(["node", "build-test.mjs"], cwd=frontend, check=True)
+raise SystemExit(subprocess.call(
+    [sys.executable, "-m", "pytest", "-qs", "--tb=short", "tests/test_ui.py"],
+    cwd=root / "backend",
+    env={**os.environ, "TAMAM_REVIEW": "1"},
+))
