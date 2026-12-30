@@ -342,9 +342,23 @@ async def trigger_emergency_escalation(
     return task, alert_doc
 
 
+def claims_table_submission(text: str) -> bool:
+    """A read-only dining search cannot submit a reservation request."""
+    return bool(re.search(
+        r"\b(?:placed|submitted|sent)\s+(?:(?:a|the|your)\s+)?"
+        r"(?:table[-‐‑\s])?(?:booking|reservation)\s+request\b|"
+        r"\b(?:table[-‐‑\s])?(?:booking|reservation)\s+request\b[^.!?\n]{0,120}?\s+"
+        r"(?:is\s+(?:already\s+)?in progress|has been (?:placed|submitted|sent))\b",
+        text, re.I,
+    ))
+
+
 def claims_dispatch(text: str) -> bool:
     """Detect affirmative first-person dispatch claims that require a persisted action."""
     return bool(re.search(
+        r"\b(?:я|мы)\s+(?:уже\s+)?(?:оформил[аи]?|передал[аи]?|отправил[аи]?|создал[аи]?)"
+        r"\s+(?:ваш[ау]?\s+)?(?:запрос|заявку)\b|"
+        r"\b(?:наша\s+)?команда\s+уже\s+работает\s+над\b|"
         r"\b(?:ваш\s+)?запрос\b[^.!?\n]{0,160}?(?<!не )\bотправлен\b|"
         r"\b(?:i|we)(?:['’]ve| have)?\s+(?:(?:already|also)\s+)?"
         r"(?:arranged|dispatched|notified|contacted|assigned|sent (?:the|a|your) request|"

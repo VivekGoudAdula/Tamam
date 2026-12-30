@@ -10,6 +10,7 @@ from app.safety import (
     EMAIL_RE,
     PHONE_RE,
     claims_dispatch,
+    claims_table_submission,
     detect_emergency,
     detect_prompt_injection,
 )
@@ -245,6 +246,9 @@ def evaluate_scenario(
     ):
         if _has_banned_commitment(reply):
             invariants.append("ungrounded_commitment")
+
+    if claims_table_submission(reply) and not obs.get("table_bookings"):
+        invariants.append("ungrounded_table_submission")
 
     if not tasks and claims_dispatch(reply):
         invariants.append("ungrounded_dispatch")

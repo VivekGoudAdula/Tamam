@@ -5,6 +5,8 @@ import secrets
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
+from bson import ObjectId
+
 from app.tenant import TenantDatabase
 
 HOTEL_NAME = "Al Noor Grand Dubai"
@@ -440,7 +442,11 @@ def _generate_slots(
 
                 slots.append(
                     {
+                        "restaurant_id": str(outlet["_id"]),
                         "restaurant_slug": outlet["slug"],
+                        "seats_total": cap,
+                        "seats_booked": booked,
+                        "blocked": False,
                         "restaurant_name": outlet["name"],
                         "date": slot_date_iso,
                         "time": time_str,
@@ -571,6 +577,8 @@ async def reset_sandbox_data(db: TenantDatabase, hotel_name: str = HOTEL_NAME) -
     staff = _generate_staff(rng, demo_users)
     shifts = _generate_shifts(now, staff)
     restaurants = _generate_restaurants()
+    for outlet in restaurants:
+        outlet["_id"] = ObjectId()
     slots = _generate_slots(rng, now, restaurants)
     inventory = _generate_inventory()
 

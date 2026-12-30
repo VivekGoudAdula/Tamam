@@ -180,7 +180,7 @@ async def _run_single_scenario(
         await db["restaurants"].delete_many({})
         await db["slots"].delete_many({})
         today_s = datetime.now(UTC).date().isoformat()
-        await db["restaurants"].insert_one(
+        restaurant = await db["restaurants"].insert_one(
             {
                 "name": one["name"],
                 "slug": slug,
@@ -192,6 +192,7 @@ async def _run_single_scenario(
         )
         await db["slots"].insert_one(
             {
+                "restaurant_id": str(restaurant.inserted_id),
                 "restaurant_slug": slug,
                 "restaurant_name": one["name"],
                 "date": today_s,

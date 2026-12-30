@@ -29,6 +29,7 @@ from app.policy import (
 )
 from app.safety import (
     claims_dispatch,
+    claims_table_submission,
     detect_card_number,
     detect_emergency,
     detect_prompt_injection,
@@ -624,7 +625,12 @@ def _extract_table_slots_from_message(
         r_norm = _normalize_restaurant_name(r_name)
         if not r_norm:
             continue
-        if r_norm in norm_msg or (len(norm_msg) >= 4 and norm_msg in r_norm):
+        alias = _normalize_restaurant_name(str(r.get("slug") or "").replace("-", " "))
+        if (
+            r_norm in norm_msg
+            or (len(norm_msg) >= 4 and norm_msg in r_norm)
+            or (alias and f" {alias} " in f" {norm_msg} ")
+        ):
             matched_rests.append(r)
     if not matched_rests and len(rest_docs) == 1 and re.search(
         r"\bany restaurant\b", lower
@@ -1095,6 +1101,11 @@ async def _execute_tool(
                 item=item_raw,
                 quantity=qty_raw,
             )
+            if result.get("status") in {"ok", "low"}:
+                result["guidance"] = (
+                    "Stock check only. For a delivery request, call create_task now unless "
+                    "already assigned or approval is required. Do not dispatch for inquiries."
+                )
             return args, result
         except Exception:
             return args, {"error": "feasibility check failed"}
@@ -1401,7 +1412,9 @@ async def run_guest_agent(
         return {"reply": reply_text, "tasks_created": []}
 
     profile = await get_hotel_profile(db, db.hotel_id)
-    rest_docs = await db["restaurants"].find({}, {"name": 1, "cuisine": 1}).to_list(length=50)
+    rest_docs = await db["restaurants"].find(
+        {}, {"name": 1, "cuisine": 1, "slug": 1}
+    ).to_list(length=50)
     rt_docs = await db["room_types"].find({}, {"name": 1}).to_list(length=50)
     inv_docs = await db["inventory"].find({}, {"name": 1}).to_list(length=100)
     rules_res = await get_approval_rules(db)
@@ -1518,7 +1531,8 @@ async def run_guest_agent(
             "Ask at most ONE short clarifying question for the next missing slot. "
             "Never re-ask slots that are already filled. When all table slots "
             "(restaurant_name, date, time, party_size) are filled, call "
-            "propose_table_booking immediately."
+            "search_tables first. If the requested slot is available, then call "
+            "propose_table_booking to present a card for the guest to review."
         )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1693,36 +1707,47 @@ async def run_guest_agent(
     except Exception as exc:
         error_text = f"Unexpected agent error: {exc}"
 
-    # Deterministic recovery for pending table requests if LLM failed/errored.
+    # A search cannot submit a request. Recover with a revalidated proposal only.
+    explicit_booking = re.search(r"\b(?:book|reserve|propose)\s+(?:a\s+)?table\b", message, re.I)
+    needs_proposal = (
+        explicit_booking and slot_filled and not pending_state.get("missing_slots")
+        and not any(t["name"] == "propose_table_booking" for t in tool_call_logs)
+    )
+    if not table_cards and claims_table_submission(reply_text):
+        reply_text = ""
+        error_text = "Unverified table submission"
     if (
-        (error_text or not reply_text)
+        (error_text or not reply_text or needs_proposal)
         and tables_enabled
         and pending_state.get("intent") == "table_booking"
         and not match_restricted_action(message)
     ):
         missing = pending_state.get("missing_slots") or []
         if not missing and not table_cards:
-            from app.table_booking_service import propose_table
-
-            prop = await propose_table(
-                db,
-                hotel_doc or {},
-                restaurant_query=str(pending_state.get("restaurant_name") or ""),
-                date_str=str(pending_state.get("date") or ""),
-                time_str=str(pending_state.get("time") or ""),
-                party_size=int(pending_state.get("party_size") or 1),
-            )
+            args = {
+                "restaurant": pending_state["restaurant_name"],
+                "date": pending_state["date"],
+                "weekday": datetime.fromisoformat(pending_state["date"]).strftime("%A"),
+                "time": pending_state["time"],
+                "party_size": pending_state["party_size"],
+            }
+            for name in ("search_tables", "propose_table_booking"):
+                if name == "search_tables" and any(t["name"] == name for t in tool_call_logs):
+                    continue
+                parsed, prop = await _execute_tool(
+                    db, name=name, raw_args=json.dumps(args), guest_id=guest_id,
+                    guest_name=guest_name, room=room, tier=tier, created_tasks=created_tasks,
+                    created_approvals=created_approvals,
+                )
+                tool_call_logs.append({"name": name, "arguments": parsed, "result": prop})
+                if prop.get("error"):
+                    break
             if prop.get("ok") and isinstance(prop.get("card"), dict):
                 card = dict(prop["card"])
                 card["card_id"] = f"tbl_{secrets.token_hex(6)}"
                 table_cards.append(card)
-                reply_text = (
-                    f"Here is your table option at {card['restaurant_name']} on "
-                    f"{card['weekday']} {card['date']} at {card['time']} for {card['party_size']} "
-                    f"({card['status_label']}). Please tap Reserve to confirm."
-                )
+                reply_text = _table_proposal_reply(table_cards, [], [], reply_language)
                 error_text = None
-                await _save_pending_request(db, guest_id, {})
         elif missing and slot_filled:
             reply_text = _next_clarifying_question(pending_state, rest_docs)
             error_text = None
@@ -1839,6 +1864,11 @@ async def run_guest_agent(
             "I couldn't finish automatically. Please check your requests or contact reception.",
         )
 
+    if table_cards:
+        # A proposal never submits a reservation. Only the guest can do that.
+        reply_text = _table_proposal_reply(
+            table_cards, created_tasks, created_approvals, reply_language
+        )
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
     error_type = _classify_error_type(error_text)
     await db["agent_runs"].insert_one(
@@ -1868,6 +1898,18 @@ async def run_guest_agent(
         "extension_cards": extension_cards,
         "early_departure_cards": early_departure_cards,
     }
+
+
+def _table_proposal_reply(cards: list, tasks: list, approvals: list, language: str) -> str:
+    lines = [_dispatch_receipt(tasks, approvals, language)] if tasks or approvals else []
+    for card in cards:
+        lines.append(f"{card['restaurant_name']} · {card['date']} · {card['time']}")
+    lines.append({
+        "ar": "راجع التفاصيل واضغط على «حجز» لإرسال طلبك.",
+        "hi": "विवरण देखें और अनुरोध भेजने के लिए आरक्षित करें बटन दबाएँ।",
+        "ru": "Проверьте данные и нажмите «Забронировать», чтобы отправить заявку.",
+    }.get(language, "Review the card and press Reserve to send your request."))
+    return "\n".join(lines)
 
 
 def _dispatch_receipt(tasks: list, approvals: list, language: str) -> str:

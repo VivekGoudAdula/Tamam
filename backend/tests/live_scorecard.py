@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
@@ -33,7 +34,10 @@ async def test_live_scorecard(lab, monkeypatch):
     scenarios, _ = eval_runner.load_scenarios()
     latest = {r["scenario_id"]: r for r in previous}
     selected = [s for s in scenarios if s["id"] not in latest]
-    if not selected:
+    target = os.environ.get("TAMAM_LIVE_CASE")
+    if target:
+        selected = [s for s in scenarios if s["id"] == target]
+    elif not selected:
         selected = [s for s in scenarios if not latest[s["id"]]["passed"]]
         # Finish outstanding first retries before repeating previously retried failures.
         from collections import Counter
